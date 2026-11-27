@@ -326,7 +326,7 @@ real: routing, expert dispatch, residual combine, norm and logits all execute th
 M2 validated. Embedding is a host-side table gather and the final RMSNorm is host-side; the layers and
 `lm_head` run on the GPU.
 
-### Fixed on the way: AVX2 worker-pool hang (\Observed\)
+### Fixed on the way: AVX2 worker-pool hang (`Observed`)
 
 
 
