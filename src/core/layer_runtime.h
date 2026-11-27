@@ -92,6 +92,7 @@ class TaylormadeLayerRunner {
   GpuBuffer b_gpu_exp_gu, b_gpu_exp_act, b_gpu_exp_out;
   GpuBuffer b_cpu_rebar_out;  // D3D12_HEAP_TYPE_GPU_UPLOAD: CPU AVX2 writes 10 KiB straight to VRAM
   GpuBuffer b_rb_small;       // Readback for router top_idx/top_w + mixed + final hyper
+  GpuBuffer b_top_w_stage;    // Persistent UPLOAD-heap staging for the per-layer routing weights
 
   bool Init(Dx12Context* d, CpuAvx2Worker* c, const ModelSpec& s, LayerType lt,
             const PackedLayerPackage* p, const std::vector<uint32_t>& hot_gpu_ids,
@@ -140,6 +141,7 @@ class TaylormadeLayerRunner {
   // The AVX2 workers read these asynchronously, so they must outlive BeginExpertPass.
   std::vector<CpuExpertJob> last_cpu_jobs_;
   std::vector<float> last_mixed_;
+  uint32_t pending_w_copy_bytes_ = 0;
 };
 
 }  // namespace tmade

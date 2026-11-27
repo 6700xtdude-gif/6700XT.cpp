@@ -10,11 +10,11 @@
   Qwen38_Real_L3_QSA_Mixed_D1B    | eq=4.51e-07 | match_raw=0.0491 (cos=0.99881) | free_raw=0.0491 (cos=0.99881, ovlp=9/10) | PASS
 
 [M2 / K2 & I6 Split-Plane Benchmark — Qwen3.8 Layer 0 (3 GPU Q4 + 4 CPU Q4 + 3 CPU Q3, 100 reps)]
-  GPU Dense Backbone alone       :  0.379 ms/layer (228.1 GB/s Q8+F32, 48L ceiling:  54.9 tok/s)
-  Arm 1 (GPU-Only ReBAR Upload)  :  2.656 ms/layer (upload 0.794 + copy+moe 1.483) =>   7.8 tok/s (48L)
-  Arm 2 (Seq GPU -> CPU AVX2)    :  2.189 ms/layer (gpu 1.417 + cpu 0.773)    =>   9.5 tok/s (48L)
-  Arm 3 (Concurrent Split-Plane) :  2.079 ms/layer (dense 1.219 + ovlp 0.717 + comb 0.128) =>  10.0 tok/s (fused  10.7 tok/s) [OVERLAP WINS (K2 PASS)]
-  I6 BW (CPU DDR4 vs GPU GDDR6)  : CPU 25.4 -> 25.1 GB/s | GPU 228.1 -> 135.9 GB/s
-  I5 Pre-Flight                  : uptime=2829.4 min, VRAM dedicated=329.8 MiB, shared=1.4 MiB
+  GPU Dense Backbone alone       :  0.399 ms/layer (217.1 GB/s Q8+F32, 48L ceiling:  52.3 tok/s)
+  Arm 1 (GPU-Only ReBAR Upload)  :  2.645 ms/layer (upload 0.784 + copy+moe 1.463) =>   7.9 tok/s (48L)
+  Arm 2 (Seq GPU -> CPU AVX2)    :  2.135 ms/layer (gpu 1.410 + cpu 0.728)    =>   9.8 tok/s (48L)
+  Arm 3 (Concurrent Split-Plane) :  2.192 ms/layer (dense 1.232 + ovlp 0.802 + comb 0.139) =>   9.5 tok/s (fused  10.2 tok/s) [OVERLAP WINS (K2 PASS)]
+  I6 BW (CPU DDR4 vs GPU GDDR6)  : CPU 25.2 -> 25.2 GB/s | GPU 217.1 -> 136.3 GB/s
+  I5 Pre-Flight                  : uptime=2845.5 min, VRAM dedicated=329.8 MiB, shared=1.4 MiB
 
   => ALL M2 GATES PASS (reports\m2_layer_verify.json)

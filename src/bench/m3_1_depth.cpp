@@ -94,18 +94,24 @@ int wmain(int argc, wchar_t** argv) {
   constexpr uint32_t kHotGpu = 3;  // matches M2 K2 arm split: 3 GPU Q4 + 4 CPU Q4 + 3 CPU Q3
   constexpr uint32_t kMaxSeq = 64;
 
+  // TM_M31_ALL_GPU=1 keeps every present expert in VRAM instead of 3 hot + 7 on the
+  // AVX2 plane. Same routed expert set either way, so it isolates the split-plane's price.
+  const bool all_gpu = std::getenv("TM_M31_ALL_GPU") != nullptr;
+  const uint32_t hot_gdn_n = all_gpu ? static_cast<uint32_t>(l0_exps.size()) : kHotGpu;
+  const uint32_t hot_qsa_n = all_gpu ? static_cast<uint32_t>(l3_exps.size()) : kHotGpu;
+
   PackedLayerPackage pkg_gdn, pkg_qsa;
   double pack_rms_gdn = 0.0, pack_rms_qsa = 0.0;
-  if (!BuildAndUploadLayer(dx, sp, LayerType::LinearAttention, l0_raw, l0_exps, kHotGpu,
+  if (!BuildAndUploadLayer(dx, sp, LayerType::LinearAttention, l0_raw, l0_exps, hot_gdn_n,
                            "test_data/verify/m31_l0_gdn.n22", pkg_gdn, pack_rms_gdn, err, false) ||
-      !BuildAndUploadLayer(dx, sp, LayerType::IndexedAttention, l3_raw, l3_exps, kHotGpu,
+      !BuildAndUploadLayer(dx, sp, LayerType::IndexedAttention, l3_raw, l3_exps, hot_qsa_n,
                            "test_data/verify/m31_l3_qsa.n22", pkg_qsa, pack_rms_qsa, err, false)) {
     fprintf(stderr, "Layer pack/upload failed: %s\n", err.c_str());
     return 1;
   }
 
-  std::vector<uint32_t> hot_gdn(l0_exps.begin(), l0_exps.begin() + kHotGpu);
-  std::vector<uint32_t> hot_qsa(l3_exps.begin(), l3_exps.begin() + kHotGpu);
+  std::vector<uint32_t> hot_gdn(l0_exps.begin(), l0_exps.begin() + hot_gdn_n);
+  std::vector<uint32_t> hot_qsa(l3_exps.begin(), l3_exps.begin() + hot_qsa_n);
 
   TaylormadeLayerRunner r_gdn, r_qsa;
   if (!r_gdn.Init(&dx, &cpu, sp, LayerType::LinearAttention, &pkg_gdn, hot_gdn, kMaxSeq) ||
@@ -187,7 +193,7 @@ int wmain(int argc, wchar_t** argv) {
       double d_comb = NowMs() - a;
       h = r.ReadHyper();
       st.dense_ms += d_dense; st.expert_ms += d_expert; st.combine_ms += d_comb;
-      st.submits += 4;
+      st.submits += 3;
     }
     st.total_ms = NowMs() - t0;
     return std::pair<std::vector<float>, TokenStats>(h, st);
@@ -218,7 +224,7 @@ int wmain(int argc, wchar_t** argv) {
       st.dense_ms += d_dense; st.expert_ms += d_expert;
       if (sched[li] == LayerType::LinearAttention) st.dense_gdn_ms += d_dense;
       else st.dense_qsa_ms += d_dense;
-      st.submits += 3;
+      st.submits += 2;
       prev = &r;
     }
     double a = NowMs();
@@ -239,6 +245,34 @@ int wmain(int argc, wchar_t** argv) {
          dx.reserved_mib, dx.rebar_supported ? 1 : 0, cpu.ThreadCount());
   printf("[M3.1 / Schedule] %zu layers (%s) | L0-GDN experts=%zu | L3-QSA experts=%zu | hot GPU=%u\n",
          sched.size(), "36 GDN + 12 QSA", l0_exps.size(), l3_exps.size(), kHotGpu);
+
+  // Clock-ramp probe: identical GDN dense pass, back-to-back vs after 50 ms of idle.
+  // Tells us whether per-layer cost is execution or GPU power-state ramp.
+  double probe_tight_ms = 0.0, probe_idle_ms = 0.0;
+  {
+    std::vector<float> h(sp.hc_hidden_size(), 0.01f);
+    r_gdn.ResetState();
+    r_gdn.UploadHyper(h);
+    std::vector<double> tight, gapped;
+    for (int i = 0; i < 60; ++i) {
+      double a = NowMs();
+      dx.BeginList(); r_gdn.EmitDenseAndRouter(0); dx.SubmitAndWait();
+      double dt = NowMs() - a;
+      if (i >= 10) tight.push_back(dt);
+    }
+    for (int i = 0; i < 20; ++i) {
+      Sleep(50);
+      double a = NowMs();
+      dx.BeginList(); r_gdn.EmitDenseAndRouter(0); dx.SubmitAndWait();
+      double dt = NowMs() - a;
+      if (i >= 5) gapped.push_back(dt);
+    }
+    probe_tight_ms = median(tight);
+    probe_idle_ms = median(gapped);
+    printf("  [probe] GDN dense: tight-loop %.3f ms | after 50 ms idle %.3f ms\n",
+           probe_tight_ms, probe_idle_ms);
+    r_gdn.ResetState();
+  }
 
   struct ModeRes {
     double ms_per_token = 0.0, tok_s = 0.0, dense_ms = 0.0, expert_ms = 0.0, combine_ms = 0.0;
@@ -348,6 +382,10 @@ int wmain(int argc, wchar_t** argv) {
      << emit_mode("s2_2_submit_fused", s2, true) << "\n"
      << "  },\n"
      << "  \"s2_vs_s1_gain_pct\": " << delta_pct << ",\n"
+     << "  \"clock_ramp_probe\": {\"gdn_dense_tight_loop_ms\": " << probe_tight_ms
+     << ", \"gdn_dense_after_50ms_idle_ms\": " << probe_idle_ms
+     << ", \"idle_penalty_x\": " << (probe_tight_ms > 0.0 ? probe_idle_ms / probe_tight_ms : 0.0)
+     << "},\n"
      << "  \"d2_status\": \"" << (s2.tok_s >= 12.0 ? ">= 12.0 tok/s on this depth canary"
                                                  : "below 12.0 tok/s on this depth canary")
      << "\"\n}\n";

@@ -1,0 +1,14 @@
+{
+  "tool": "Taylormade n22_m31_depth",
+  "timestamp_local": "2026-11-27T13:15:30",
+  "spec_sha256": "b902f63f9c600bd809652f73b71a61e3c90dfcfaea2d2d5011296c91e53f51cd",
+  "i5_preflight": {"host_uptime_min": 2849.22, "vram_dedicated_mib": 489.73, "vram_shared_mib": 1.43359, "vram_under_10800_mib": true},
+  "config": {"layers": 48, "pattern": "36 GDN + 12 QSA (3:1)", "hot_gpu_experts_per_layer": 3, "cpu_experts_per_tok": 7, "max_seq": 64, "warmup_tokens": 2, "measured_tokens": 10, "expert_subset_mode": true, "d1_policy": "Q4_G32 hot/warm + Q3_G32 cold tail", "fixture": "real Qwen3.8-Flash-Next L0/L3, weights repeated across depth"},
+  "modes": {
+    "s1_3_submit": {"ms_per_token": 122.558300, "tok_s_48l": 8.159382, "per_layer_ms": 2.553298, "dense_ms": 65.105400, "dense_gdn_ms_per_layer": 0.000000, "dense_qsa_ms_per_layer": 0.000000, "expert_ms": 17.427020, "combine_ms": 5.244130, "submits_per_token": 144, "combine_fused_into_next_dense": false, "deterministic_": true, "expert_present_pct": 100.000000, "hash_run1": "5ffebacd34f31aa045fadcb63077af3600c2ec226216a0727de15f01fa6f8db8", "hash_run2": "5ffebacd34f31aa045fadcb63077af3600c2ec226216a0727de15f01fa6f8db8", "vram_dedicated_mib": 489.730469},
+    "s2_2_submit_fused": {"ms_per_token": 54.596600, "tok_s_48l": 18.316159, "per_layer_ms": 1.137429, "dense_ms": 40.336640, "dense_gdn_ms_per_layer": 0.782182, "dense_qsa_ms_per_layer": 1.014840, "expert_ms": 12.671320, "combine_ms": 0.096610, "submits_per_token": 97, "combine_fused_into_next_dense": true, "deterministic_": true, "expert_present_pct": 100.000000, "hash_run1": "5ffebacd34f31aa045fadcb63077af3600c2ec226216a0727de15f01fa6f8db8", "hash_run2": "5ffebacd34f31aa045fadcb63077af3600c2ec226216a0727de15f01fa6f8db8", "vram_dedicated_mib": 489.730469}
+  },
+  "s2_vs_s1_gain_pct": 55.4525,
+  "clock_ramp_probe": {"gdn_dense_tight_loop_ms": 0.6725, "gdn_dense_after_50ms_idle_ms": 2.9306, "idle_penalty_x": 4.35777},
+  "d2_status": ">= 12.0 tok/s on this depth canary"
+}

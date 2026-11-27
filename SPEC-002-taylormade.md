@@ -113,7 +113,7 @@ Every runnable model milestone passes the crew's 3-Gate yardstick at `seed = 670
 
 ### M3 — End-to-End Compact/Looped Canary in VRAM (`Gate 1 -> Gate 3`)
 - **Entry:** M2 exit met.
-- **Status (`2026-11-27`): IN PROGRESS.** `M3.0` options shootout (sync/lookahead, `M=4` GEMM, MALL sweep) and `M3.1` depth-loop canary landed: a real 48-layer `36 GDN + 12 QSA` pass with fused residual scheduling is bit-identical and `28.7%` faster than the 3-submit loop, at `5.63 tok/s` with all 10 routed experts present (`reports/m3_1_depth.json`). Still below `D2`; tokenizer, sampler and `/v1/chat/completions` server are not built yet, so the exit gate (Gate 1/2/3) is **not** met.
+- **Status (`2026-11-27`): IN PROGRESS.** `M3.0` options shootout (sync/lookahead, `M=4` GEMM, MALL sweep) and `M3.1`/`M3.2` depth-loop canaries landed. A real 48-layer `36 GDN + 12 QSA` pass with fused residual scheduling is bit-identical and `29%` faster than the 3-submit loop. Split-plane (`3 VRAM + 7 AVX2`): `5.63 tok/s`. All-present-in-VRAM: **`18.32 tok/s`** — above `D2`. A clock-ramp probe shows a **`4.36×` GPU idle penalty**, so the split-plane schedule is self-defeating at this working-set size; the fix is overlapping tokens, not kernel tuning (`reports/m3_1_depth.json`, `reports/m3_1_all_gpu.json`). Still no tokenizer, sampler or server, so the exit gate (Gate 1/2/3) is **not** met.
 - **Scope:** Validate full graph orchestration, tokenizer, sampler (`seed = 6700`), and `/v1/chat/completions` server on a small `<= 8 GB` model already on `C:\models` (plus an inner-loop MALL residency test on a looped block) before touching 100+ GB MoE downloads.
 - **Exit Gate:** Passes Gate 1, Gate 2, and `pi` Hillbilly Bill Gate 3 with `0` WDDM spillover.
 

@@ -74,13 +74,31 @@ model quality.
   experts that exist (`100%` present) instead of vanishing into a 97%-empty table. Unmasked, the same
   run reported an optimistic `22.4 tok/s` while silently dropping 97% of expert work — that number is
   withdrawn.
-- **Below `D2`:** `5.63 tok/s` on this canary vs the `>= 12.0 tok/s` floor. Dense GDN `2.22 ms/layer`,
-  QSA `3.51 ms/layer`; fixed per-layer cost is ~`0.9 ms` of blocking submits (including the 40 B
-  routing-weight upload) before any useful work.
-- **CPU-plane attribution:** with routing pinned to the 3 GPU-resident experts (`TM_M31_GPU_ONLY=1`)
-  the same schedule reaches `9.21 tok/s` and GDN dense falls to `1.18 ms/layer` — i.e. the split-plane
-  costs ~`1 ms/layer` on the dense pass, consistent with the M2 `I6` contention finding (`observed` at
-  the system level; *why* it bleeds into the following dense submit is still `hypothesis`).
+- **`D2` status depends on where the experts live** — see the split-plane gate below.
+- **Fixed overhead is smaller than assumed:** replacing the per-layer blocking upload with a staged
+  copy recorded inside the expert list (`1a`) moved S2 from `177.7` to `174.6 ms/token` (~1.7%), so
+  submit count is *not* the dominant cost. Dispatch fusion (`1b`) is therefore deprioritised.
+
+### Split-plane gate (`Observed` 2026-11-27) — the decisive result
+
+Same 48-layer chain, same routed expert set (all 10 present), only the residency differs:
+
+| Expert residency | S2 ms/token | tok/s | dense | expert | GDN dense | QSA dense |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 3 hot VRAM + 7 AVX2 DDR4 | `177.6` | **`5.63`** | `125.2` | `51.9` | `2.27 ms` | `3.55 ms` |
+| All present in VRAM (66/41) | `54.6` | **`18.32`** | `40.3` | `12.7` | `0.78 ms` | `1.01 ms` |
+
+**3.2× difference, identical arithmetic, bit-identical output hash per config.** The CPU plane is not
+merely slower — it drags the GPU down with it:
+
+- **Clock-ramp probe (same GDN dense pass):** `0.673 ms` back-to-back vs `2.931 ms` after a 50 ms idle
+  gap → **4.36× idle penalty**. When the AVX2 plane runs, the GPU is idle for ~0.75 ms/layer and comes
+  back at a low clock, so every following kernel pays the ramp again.
+- **Implication (`inferred`):** the split-plane schedule is self-defeating at this working-set size.
+  The fix is not "delete the CPU plane" (24,576 real experts cannot all fit in 12 GB) but **never leave
+  the GPU idle while it runs** — i.e. keep a second token in flight so another layer's dense pass fills
+  the gap. That is token-level batching / MTP, not kernel tuning.
+
 
 ### Fixed on the way: AVX2 worker-pool hang (`Observed`)
 

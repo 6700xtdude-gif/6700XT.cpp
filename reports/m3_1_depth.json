@@ -1,13 +1,14 @@
 {
   "tool": "Taylormade n22_m31_depth",
-  "timestamp_local": "2026-11-27T12:57:28",
+  "timestamp_local": "2026-11-27T13:15:07",
   "spec_sha256": "b902f63f9c600bd809652f73b71a61e3c90dfcfaea2d2d5011296c91e53f51cd",
-  "i5_preflight": {"host_uptime_min": 2831.18, "vram_dedicated_mib": 476.23, "vram_shared_mib": 1.42578, "vram_under_10800_mib": true},
+  "i5_preflight": {"host_uptime_min": 2848.84, "vram_dedicated_mib": 476.23, "vram_shared_mib": 1.43359, "vram_under_10800_mib": true},
   "config": {"layers": 48, "pattern": "36 GDN + 12 QSA (3:1)", "hot_gpu_experts_per_layer": 3, "cpu_experts_per_tok": 7, "max_seq": 64, "warmup_tokens": 2, "measured_tokens": 10, "expert_subset_mode": true, "d1_policy": "Q4_G32 hot/warm + Q3_G32 cold tail", "fixture": "real Qwen3.8-Flash-Next L0/L3, weights repeated across depth"},
   "modes": {
-    "s1_3_submit": {"ms_per_token": 249.128100, "tok_s_48l": 4.013999, "per_layer_ms": 5.190169, "dense_ms": 141.982350, "dense_gdn_ms_per_layer": 0.000000, "dense_qsa_ms_per_layer": 0.000000, "expert_ms": 53.052810, "combine_ms": 7.169200, "submits_per_token": 192, "combine_fused_into_next_dense": false, "deterministic_": true, "expert_present_pct": 100.000000, "hash_run1": "d58d9944160391272dbbeb0222f05bef273e12b229c919af3342cff22f115bd0", "hash_run2": "d58d9944160391272dbbeb0222f05bef273e12b229c919af3342cff22f115bd0", "vram_dedicated_mib": 476.230469},
-    "s2_2_submit_fused": {"ms_per_token": 177.720500, "tok_s_48l": 5.626813, "per_layer_ms": 3.702510, "dense_ms": 122.000270, "dense_gdn_ms_per_layer": 2.219238, "dense_qsa_ms_per_layer": 3.508976, "expert_ms": 51.921590, "combine_ms": 0.141460, "submits_per_token": 145, "combine_fused_into_next_dense": true, "deterministic_": true, "expert_present_pct": 100.000000, "hash_run1": "d58d9944160391272dbbeb0222f05bef273e12b229c919af3342cff22f115bd0", "hash_run2": "d58d9944160391272dbbeb0222f05bef273e12b229c919af3342cff22f115bd0", "vram_dedicated_mib": 476.230469}
+    "s1_3_submit": {"ms_per_token": 248.756300, "tok_s_48l": 4.019999, "per_layer_ms": 5.182423, "dense_ms": 141.812750, "dense_gdn_ms_per_layer": 0.000000, "dense_qsa_ms_per_layer": 0.000000, "expert_ms": 52.505770, "combine_ms": 7.293820, "submits_per_token": 144, "combine_fused_into_next_dense": false, "deterministic_": true, "expert_present_pct": 100.000000, "hash_run1": "d58d9944160391272dbbeb0222f05bef273e12b229c919af3342cff22f115bd0", "hash_run2": "d58d9944160391272dbbeb0222f05bef273e12b229c919af3342cff22f115bd0", "vram_dedicated_mib": 476.230469},
+    "s2_2_submit_fused": {"ms_per_token": 177.625600, "tok_s_48l": 5.629819, "per_layer_ms": 3.700533, "dense_ms": 125.146260, "dense_gdn_ms_per_layer": 2.288296, "dense_qsa_ms_per_layer": 3.563966, "expert_ms": 51.911540, "combine_ms": 0.143620, "submits_per_token": 97, "combine_fused_into_next_dense": true, "deterministic_": true, "expert_present_pct": 100.000000, "hash_run1": "d58d9944160391272dbbeb0222f05bef273e12b229c919af3342cff22f115bd0", "hash_run2": "d58d9944160391272dbbeb0222f05bef273e12b229c919af3342cff22f115bd0", "vram_dedicated_mib": 476.230469}
   },
-  "s2_vs_s1_gain_pct": 28.663,
+  "s2_vs_s1_gain_pct": 28.5945,
+  "clock_ramp_probe": {"gdn_dense_tight_loop_ms": 0.6445, "gdn_dense_after_50ms_idle_ms": 2.8327, "idle_penalty_x": 4.39519},
   "d2_status": "below 12.0 tok/s on this depth canary"
 }

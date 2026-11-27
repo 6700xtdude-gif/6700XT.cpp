@@ -235,7 +235,12 @@ bool TaylormadeLayerRunner::Init(Dx12Context* d, CpuAvx2Worker* c, const ModelSp
   b_rb_small = dx->CreateBuffer((hcH + H + sp.num_experts_per_tok * 2u) * 4ull,
                                 D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE,
                                 D3D12_RESOURCE_STATE_COPY_DEST);
-  return b_cpu_rebar_out.res != nullptr && b_rb_small.res != nullptr;
+  // Persistent staging: the routing weights are 40 B per layer, and UploadImmediate
+  // would create a committed resource + fire a full submit/wait every single layer.
+  b_top_w_stage = dx->CreateBuffer(sp.num_experts_per_tok * 4ull, D3D12_HEAP_TYPE_UPLOAD,
+                                   D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
+  return b_cpu_rebar_out.res != nullptr && b_rb_small.res != nullptr &&
+         b_top_w_stage.res != nullptr;
 }
 
 void TaylormadeLayerRunner::ResetState() {
@@ -543,14 +548,23 @@ void TaylormadeLayerRunner::BeginExpertPass(const RoutingInfo& r) {
                     static_cast<uint32_t>(last_cpu_jobs_.size()),
                     static_cast<float*>(b_cpu_rebar_out.mapped));
   }
-  if (!gpu_w.empty()) {
-    dx->UploadImmediate(b_top_w, gpu_w.data(), gpu_w.size() * 4ull,
-                        D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+  if (!gpu_w.empty() && b_top_w_stage.mapped) {
+    // Stage the reordered weights; the copy is recorded into the expert command list
+    // instead of costing its own submit (see EmitExpertPass).
+    std::memcpy(b_top_w_stage.mapped, gpu_w.data(), gpu_w.size() * 4ull);
+    pending_w_copy_bytes_ = static_cast<uint32_t>(gpu_w.size() * 4ull);
   }
 }
 
 void TaylormadeLayerRunner::EmitExpertPass() {
   uint32_t H = sp.hidden_size;
+  if (pending_w_copy_bytes_ > 0) {
+    dx->Transition(b_top_w, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST);
+    dx->list->CopyBufferRegion(b_top_w.res.Get(), 0, b_top_w_stage.res.Get(), 0,
+                               pending_w_copy_bytes_);
+    dx->Transition(b_top_w, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    pending_w_copy_bytes_ = 0;
+  }
   EmitGemv("mlp.shared_expert.gate_proj.weight", b_mixed.va, b_sg.va);
   EmitGemv("mlp.shared_expert.up_proj.weight", b_mixed.va, b_su.va);
   EmitGemv("mlp.shared_expert_gate.weight", b_mixed.va, b_sgate_u.va);
