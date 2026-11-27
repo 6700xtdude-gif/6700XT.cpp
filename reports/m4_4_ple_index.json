@@ -1,0 +1,14 @@
+{
+  "oracle": "specs/ple_index_vectors.txt",
+  "ngram_size": 3,
+  "heads": 16,
+  "head_dim": 160,
+  "table_rows": 320001536,
+  "shards": 128,
+  "cases_pass": 10,
+  "cases_total": 10,
+  "index_values": 1024,
+  "structural_checks": 8,
+  "sentinels": 3,
+  "pass": true
+}

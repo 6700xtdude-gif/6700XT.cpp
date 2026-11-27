@@ -239,3 +239,17 @@ add_executable(n22_st_test
   src/pack/n22_pack.cpp)
 tm_dx12_target(n22_st_test)
 target_link_libraries(n22_st_test PRIVATE bcrypt)
+
+# M4 - PLE n-gram index verification against the reference oracle
+add_executable(n22_ple_index_test
+  src/bench/ple_index_test.cpp
+  src/core/ple.cpp)
+tm_dx12_target(n22_ple_index_test)
+target_link_libraries(n22_ple_index_test PRIVATE bcrypt)
+
+# M4 - PLE layer numeric verification against the reference forward pass
+add_executable(n22_ple_layer_test
+  src/bench/ple_layer_test.cpp
+  src/core/ple_layer.cpp)
+tm_dx12_target(n22_ple_layer_test)
+target_link_libraries(n22_ple_layer_test PRIVATE bcrypt)

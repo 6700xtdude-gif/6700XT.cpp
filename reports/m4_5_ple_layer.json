@@ -1,0 +1,9 @@
+{
+  "T": 10,
+  "elements": 102400,
+  "rel_l2": 7.696113e-07,
+  "cosine": 1.000000e+00,
+  "max_abs_diff": 3.576279e-07,
+  "gate_max_abs_diff": 2.026558e-06,
+  "pass": true
+}

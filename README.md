@@ -431,10 +431,65 @@ for text), and shard 82 carries layer 3's attention plus one stacked expert tens
 
 ### Still blocking the store build
 
-1. **PLE is unimplemented.** `ple_layer_ids` is parsed in `model_spec.cpp` and never used; `ngram` appears
-   nowhere in `src/` or `shaders/`. It decides the layout of 102 GB, so packing first means packing twice.
+1. **PLE is implemented and verified** (see below). The packer still has to write the 102 GB table as a row-sharded store, but the addressing and the layer maths are proven.
 2. **No safetensors → `.n22` packer.**
 3. **`mtp` head not wired into the graph** (`5.21 GB`, deferrable).
 
 Runtime cost of PLE is negligible once built: 8 n-gram row lookups × 2560 dims × 2 B ≈ `40 KB/token`.
+
+---
+
+## PLE — the 102 GB lookup table (`Observed` 2026-11-27)
+
+PLE is 28.5% of the model and reads like the hardest part. It is actually the cheapest
+tier: the table is *row-addressed*, so a token touches ~5 KB regardless of its size.
+
+### What it actually is
+
+`transformers/models/qwen4_exp/modeling_qwen4_exp.py` defines it exactly. 16 heads
+(`(ngram_size-1) × heads_per_ngram` = 2 × 8): 8 bigram and 8 trigram hashes, each
+`ngram_vocab_size_base = 20,000,000` entries wide, each entry `ple_embed_dim / 16 = 160`
+dims. Total rows `320,001,536`, stored as 128 contiguous row-shards of `2,500,012`, and
+`320,001,536 × 160 = 51.20 B` parameters — the spec's figure to the byte.
+
+Per token: `mixed = tok[t]·m0 [XOR tok[t-1]·m1 [XOR tok[t-2]·m2]]`, then per head
+`floor_mod(mixed, head_vocab_size[h]) + head_offset[h]`. All constants
+(`layer_multipliers`, `ngram_heads_vocab_sizes`, `ngram_heads_offsets`) are **stored in
+the checkpoint**, so no seed is needed at runtime.
+
+Then the injection: key/value projections, a per-branch gate from key·query agreement,
+and a dilated depthwise convolution (kernel 4, dilation 3) so the injected features
+carry local context — into all four residual branches.
+
+### Verification, three independent ways
+
+1. **Geometry from the algorithm reproduces the checkpoint.** Deriving the primed vocab
+   sizes and offsets from `ngram_vocab_size_base` and comparing against the tensors
+   fetched from shards 5 and 37 by byte range: exact match on all 16 sizes and all 16
+   offsets. Brute-forcing `config.seed` reproduces the stored `layer_multipliers` at
+   **seed 1234**, unique in `0..200,000`.
+2. **Indexer vs oracle** — `n22_ple_index_test`: **10/10 cases, 1024 index values
+   exact**, covering an EOS mid-sequence, leading EOS, maximum token ids, zero tokens and
+   cross-call continuation. Plus 8 structural checks and 3 sentinels (perturbing a
+   multiplier must change the indices; every index must land inside the table; row→shard
+   round-trips at boundaries). `reports/m4_4_ple_index.json`.
+3. **Layer maths vs reference on real weights** — `n22_ple_layer_test`: real `key_proj`,
+   `value_proj`, the three norm vectors and `conv1d` from shards 5/37, plus the exact
+   embedding rows the test tokens address, gathered by HTTP range. Result:
+   **rel_L2 `7.7e-7`, cosine `1.000000000`, max |diff| `3.6e-7`** over 102,400 values,
+   with the per-branch gate compared separately (`2.0e-6`) so a sign error could not hide
+   behind a healthy cosine. `reports/m4_5_ple_layer.json`.
+
+The row gather is also the empirical proof of the offload claim: 10 tokens required
+**160 range requests totalling 51,200 bytes** from the 102 GB table.
+
+Arithmetic traps worth remembering: torch int64 wraps, so products are taken mod 2^64;
+and `torch.remainder` is **floor-mod**, so a negative mixed value must come back
+non-negative — C's truncating `%` would silently pick a different row.
+
+### Remaining for the packer
+
+The table needs a row-indexed store (16 independent lookups per token, each 320 B), not a
+tensor stream. `PleIndexer::RowToShard` gives the `(shard, offset)` mapping the packer and
+the runtime both use.
 
