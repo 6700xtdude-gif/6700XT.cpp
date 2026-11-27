@@ -242,6 +242,12 @@ def main() -> int:
     ap.add_argument("--cold-after", type=int, default=None, help="Pack experts >= N as cold_expert_quant (D1 mixed)")
     ap.add_argument("--include-mtp", action="store_true")
     ap.add_argument("--no-delete", action="store_true")
+    ap.add_argument("--layers", type=str, default=None,
+                    help="Restrict to a layer range A-B (for splitting work across machines)")
+    ap.add_argument("--with-ple", action="store_true",
+                    help="Include the PLE table task when --layers is used")
+    ap.add_argument("--with-globals", action="store_true",
+                    help="Include the globals task when --layers is used")
     ap.add_argument("--self-test", action="store_true")
     ap.add_argument("--plan", action="store_true")
     ap.add_argument("--run", action="store_true")
@@ -252,6 +258,32 @@ def main() -> int:
 
     tmap = json.loads(args.map.read_text(encoding="utf-8"))
     tasks, consumers = build_dependency_dag(tmap, include_mtp=args.include_mtp)
+
+    # Optional work split: one machine takes a layer range, another takes the rest.
+    # Shards are quant-agnostic, so a split must be by layer (or shard) range, never by
+    # quant -- both quants are packed from the same BF16 shards.
+    if args.layers:
+        lo_s, hi_s = args.layers.split("-")
+        lo, hi = int(lo_s), int(hi_s)
+        kept = []
+        for t in tasks:
+            if t["kind"] == "layer" and lo <= t["layer"] <= hi:
+                kept.append(t)
+            elif t["kind"] == "ple" and args.with_ple:
+                kept.append(t)
+            elif t["kind"] == "globals" and args.with_globals:
+                kept.append(t)
+            elif t["kind"] == "mtp" and args.include_mtp:
+                kept.append(t)
+        dropped = len(tasks) - len(kept)
+        tasks = kept
+        consumers = {}
+        for t in tasks:
+            for sh in t["shards"]:
+                consumers.setdefault(sh, set()).add(t["id"])
+        print(f"[split] layers {lo}-{hi}: kept {len(tasks)} task(s), dropped {dropped}, "
+              f"{len(consumers)} shard(s)")
+
     sim = simulate_dag(tasks, consumers)
 
     if args.plan or not args.run:
