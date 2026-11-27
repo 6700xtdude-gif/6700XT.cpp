@@ -540,3 +540,35 @@ either Q8 experts or a better 4-bit quantiser before the full 24,576-expert stor
 The router gate is F32, so routing itself is unaffected — this is value fidelity, not
 routing.
 
+### Does weight error equal quality loss? (`Observed` 2026-11-27)
+
+Weight-space `rel_L2` is not the number that decides anything, so `--probe N` measures the
+**operator** error instead: `‖W x − Wq x‖ / ‖W x‖` on real expert weights. A linear map's
+relative output error is invariant to input scale, so only the *shape* of `x` matters —
+Gaussian and heavy-tailed inputs bracket the realistic range without needing the true
+activation distribution.
+
+| Quant | Weight rel_L2 | Output rel_L2 (Gaussian) | Output rel_L2 (heavy-tailed) | Cos |
+|---|---:|---:|---:|---:|
+| F32 | `0` | `0` | `0` | `1.000000` |
+| Q8_G32 | `5.41e-3` | `5.41e-3` | `5.41e-3` | `0.999985` |
+| **Q4_G32** | **`8.79e-2`** | **`8.79e-2`** | **`8.79e-2`** | **`0.996131`** |
+| Q3_G32 | `1.81e-1` | `1.81e-1` | `1.81e-1` | `0.983463` |
+
+Three things follow.
+
+1. **The F32 row is a real sanity check** — exactly zero across the board, so the probe is
+   measuring what it claims to.
+2. **Output error equals weight error, for both input shapes.** For isotropic inputs that
+   identity is exact (`E‖ΔW x‖² / E‖W x‖² = ‖ΔW‖²_F / ‖W‖²_F`), so the quantiser's error is
+   white — it neither cancels nor amplifies. **8.8% is the true operator-level cost of
+   Q4_G32, not a measurement artefact.**
+3. **There is no free input-dependent win available.** Improving quality therefore has to
+   come from the quantiser itself, not from caching or scheduling. The current one is a
+   per-group min/max scale; M2's 7-point MSE scale search cut error substantially on the
+   router, and the same treatment on experts is the obvious next lever.
+
+Q3 at `18%` looks too lossy to be the answer to the capacity problem. That leaves Q8
+(128 GB of experts, does not fit RAM at all) versus a better 4-bit — which is a design
+decision, not a measurement one.
+

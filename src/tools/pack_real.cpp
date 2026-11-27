@@ -15,6 +15,7 @@
 #include "pack/pack_roles.h"
 #include "pack/shard_pack.h"
 
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -40,8 +41,7 @@ std::string Narrow(const wchar_t* w) {
   return s;
 }
 
-uint64_t FnvFile(const std::string& path, std::string& err) {
-  std::ifstream ifs(path, std::ios::binary);
+uint64_t FnvFile(const std::string& path, std::string& err) {  std::ifstream ifs(path, std::ios::binary);
   if (!ifs) { err = "cannot open " + path; return 0; }
   uint64_t h = 14695981039346656037ull;
   std::vector<char> buf(1u << 20);
@@ -54,6 +54,95 @@ uint64_t FnvFile(const std::string& path, std::string& err) {
     }
   }
   return h;
+}
+
+}  // namespace
+
+namespace {
+
+// Deterministic xorshift so the probe is reproducible.
+struct Rng {
+  uint64_t s;
+  explicit Rng(uint64_t seed) : s(seed ? seed : 0x9E3779B97F4A7C15ull) {}
+  double Uniform() {
+    s ^= s << 13;
+    s ^= s >> 7;
+    s ^= s << 17;
+    return static_cast<double>(s >> 11) / static_cast<double>(1ull << 53);
+  }
+  // Box-Muller
+  double Gauss() {
+    const double u1 = Uniform() + 1e-12;
+    const double u2 = Uniform();
+    return std::sqrt(-2.0 * std::log(u1)) * std::cos(6.283185307179586 * u2);
+  }
+};
+
+struct ProbeStat {
+  double weight_rel_l2 = 0.0;   // dequantised weights vs source
+  double out_rel_gauss = 0.0;   // ||Wx - Wq x|| / ||Wx||, Gaussian x
+  double out_rel_heavy = 0.0;   // same, heavy-tailed x
+  double out_cos_gauss = 1.0;
+};
+
+// A linear map's relative output error is invariant to input scale, so only the
+// shape of x matters. Gaussian and heavy-tailed inputs bracket the realistic
+// range without needing the true activation distribution.
+ProbeStat ProbeMatrix(const std::vector<float>& src, uint32_t rows, uint32_t cols, QuantType q,
+                      uint64_t seed, int trials) {
+  const QuantizedTensor qt = QuantizeMatrix("probe", src.data(), rows, cols, q);
+  const std::vector<float> dq = DequantizeMatrix(qt);
+
+  ProbeStat st;
+  {
+    double d2 = 0, n2 = 0;
+    for (size_t i = 0; i < src.size() && i < dq.size(); ++i) {
+      d2 += (dq[i] - src[i]) * (dq[i] - src[i]);
+      n2 += static_cast<double>(src[i]) * src[i];
+    }
+    st.weight_rel_l2 = std::sqrt(d2) / (std::sqrt(n2) + 1e-30);
+  }
+
+  Rng rng(seed);
+  std::vector<float> x(cols, 0.0f);
+  double acc_g = 0.0, acc_h = 0.0, acc_cos = 0.0;
+  for (int t = 0; t < trials; ++t) {
+    for (int mode = 0; mode < 2; ++mode) {
+      for (uint32_t i = 0; i < cols; ++i) {
+        double v = rng.Gauss();
+        // Heavy-tailed: 1 in 64 entries scaled up, approximating activation
+        // outliers that dominate quantisation error in practice.
+        if (mode == 1 && (i % 64) == 0) v *= 8.0;
+        x[i] = static_cast<float>(v);
+      }
+      double d2 = 0, n2 = 0, dot = 0, a2 = 0, b2 = 0;
+      for (uint32_t r = 0; r < rows; ++r) {
+        const float* wa = src.data() + static_cast<size_t>(r) * cols;
+        const float* wb = dq.data() + static_cast<size_t>(r) * cols;
+        double ya = 0.0, yb = 0.0;
+        for (uint32_t c = 0; c < cols; ++c) {
+          ya += static_cast<double>(wa[c]) * x[c];
+          yb += static_cast<double>(wb[c]) * x[c];
+        }
+        d2 += (yb - ya) * (yb - ya);
+        n2 += ya * ya;
+        dot += ya * yb;
+        a2 += ya * ya;
+        b2 += yb * yb;
+      }
+      const double rel = std::sqrt(d2) / (std::sqrt(n2) + 1e-30);
+      if (mode == 0) {
+        acc_g += rel;
+        acc_cos += (a2 > 0 && b2 > 0) ? (dot / (std::sqrt(a2) * std::sqrt(b2))) : 1.0;
+      } else {
+        acc_h += rel;
+      }
+    }
+  }
+  st.out_rel_gauss = acc_g / trials;
+  st.out_rel_heavy = acc_h / trials;
+  st.out_cos_gauss = acc_cos / trials;
+  return st;
 }
 
 }  // namespace
@@ -73,9 +162,22 @@ int wmain(int argc, wchar_t** argv) {
   ShardPackOptions opts;
   opts.layer_prefix = prefix;
   std::string json_path;
+  int probe_count = 0;
+  bool has_probe_quant = false;
+  QuantType probe_quant = QuantType::Q4_G32;
   for (int i = 5; i < argc; ++i) {
     const std::string a = Narrow(argv[i]);
-    if (a == "--experts" && i + 1 < argc) {
+    if (a == "--probe" && i + 1 < argc) {
+      probe_count = std::stoi(Narrow(argv[++i]));
+    } else if (a == "--probe-quant" && i + 1 < argc) {
+      const std::string v = Narrow(argv[++i]);
+      if (v == "F32") probe_quant = QuantType::F32;
+      else if (v == "Q8_G32") probe_quant = QuantType::Q8_G32;
+      else if (v == "Q4_G32") probe_quant = QuantType::Q4_G32;
+      else if (v == "Q3_G32") probe_quant = QuantType::Q3_G32;
+      else { std::printf("[pack] FAIL: --probe-quant wants F32|Q8_G32|Q4_G32|Q3_G32\n"); return 2; }
+      has_probe_quant = true;
+    } else if (a == "--experts" && i + 1 < argc) {
       const std::string r = Narrow(argv[++i]);
       const auto dash = r.find('-');
       if (dash == std::string::npos) {
@@ -198,6 +300,65 @@ int wmain(int argc, wchar_t** argv) {
   ok &= check(quant_total == 0 || quant_ok == quant_total,
               "quantised records within rel_L2 < 0.10 and cos > 0.99");
 
+  // ---------------------------------------------------------------- operator probe
+  // Weight-space rel_L2 is not the number that matters; the operator output error
+  // is. A linear map's relative output error is scale-invariant, so this reports
+  // it for Gaussian and heavy-tailed inputs on real expert weights.
+  double probe_out_gauss = 0.0, probe_out_heavy = 0.0, probe_w = 0.0, probe_cos = 0.0;
+  int probe_done = 0;
+  if (probe_count > 0) {
+    const StTensor* stacked = nullptr;
+    for (const auto& t : st.Tensors()) {
+      if (t.name.rfind(prefix, 0) != 0) continue;
+      if (t.Ndim() == 3 && t.name.find(".experts.") != std::string::npos) { stacked = &t; break; }
+    }
+    if (!stacked) {
+      std::printf("\n[probe] no stacked expert tensor under this prefix\n");
+    } else {
+      const uint64_t n_exp = stacked->shape[0];
+      const uint32_t rows = static_cast<uint32_t>(stacked->shape[1]);
+      const uint32_t cols = static_cast<uint32_t>(stacked->shape[2]);
+      const uint64_t per_expert = static_cast<uint64_t>(rows) * cols *
+                                  SafetensorsFile::DtypeSize(stacked->dtype);
+      const QuantType q =
+          has_probe_quant
+              ? probe_quant
+              : QuantForRole(spec, ClassifyTensorRole(stacked->name.substr(prefix.size())),
+                             opts.expert_choice);
+      const int want = probe_count < static_cast<int>(n_exp) ? probe_count : static_cast<int>(n_exp);
+      const int stride = want > 0 ? static_cast<int>(n_exp / want) : 1;
+
+      std::printf("\n[probe] %s  %llu experts of [%u x %u], quant %s, sampling every %d\n",
+                  stacked->name.c_str(), static_cast<unsigned long long>(n_exp), rows, cols,
+                  QuantTypeName(q), stride);
+
+      std::vector<uint8_t> raw;
+      std::vector<float> slice;
+      for (int k = 0; k < want; ++k) {
+        const uint64_t e = static_cast<uint64_t>(k) * stride;
+        if (e >= n_exp) break;
+        if (!st.ReadRawRange(*stacked, e * per_expert, per_expert, raw, err)) break;
+        if (!st.ConvertToF32(stacked->dtype, raw.data(), raw.size(), slice, err)) break;
+        const ProbeStat ps = ProbeMatrix(slice, rows, cols, q, 6700u + e, 4);
+        probe_w += ps.weight_rel_l2;
+        probe_out_gauss += ps.out_rel_gauss;
+        probe_out_heavy += ps.out_rel_heavy;
+        probe_cos += ps.out_cos_gauss;
+        ++probe_done;
+      }
+      if (probe_done > 0) {
+        probe_w /= probe_done;
+        probe_out_gauss /= probe_done;
+        probe_out_heavy /= probe_done;
+        probe_cos /= probe_done;
+        std::printf("[probe] %d experts, %d trials each\n", probe_done, 4);
+        std::printf("[probe] weight rel_L2        : %.4e\n", probe_w);
+        std::printf("[probe] output rel_L2 (gauss) : %.4e  cos %.6f\n", probe_out_gauss, probe_cos);
+        std::printf("[probe] output rel_L2 (heavy) : %.4e\n", probe_out_heavy);
+      }
+    }
+  }
+
   // ---------------------------------------------------------------- determinism
   const std::string out2 = out_path + ".again";
   if (!WriteN22File(out2, spec.spec_sha256, res.tensors, err)) {
@@ -239,6 +400,11 @@ int wmain(int argc, wchar_t** argv) {
       js << "  \"structural_total\": " << structural_total << ",\n";
       js << "  \"worst_quant_rel_l2\": " << std::scientific << worst_rel << ",\n";
       js << "  \"worst_quant_cosine\": " << worst_cos << ",\n";
+      js << "  \"probe_experts\": " << probe_done << ",\n";
+      js << "  \"probe_weight_rel_l2\": " << probe_w << ",\n";
+      js << "  \"probe_out_rel_gauss\": " << probe_out_gauss << ",\n";
+      js << "  \"probe_out_rel_heavy\": " << probe_out_heavy << ",\n";
+      js << "  \"probe_out_cos_gauss\": " << probe_cos << ",\n";
       js << "  \"pass\": " << (ok ? "true" : "false") << ",\n";
       js << "  \"tensors\": [\n";
       for (size_t i = 0; i < res.stats.size(); ++i) {
