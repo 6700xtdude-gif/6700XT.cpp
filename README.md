@@ -281,8 +281,19 @@ uv run --no-project python .\scripts\fetch_tokenizer.py
 | `tokenizer.json` (Qwen3.8-Flash-Next) | fetched, `12,809,320 B`, SHA-256 `0997f410…b9f3`, BPE `248044` vocab / `247587` merges |
 | Reference encodings | `specs/tokenizer_vectors.txt` (6 curated) + `specs/tokenizer_vectors_extra.txt` (78 generated) |
 | **C++ tokenizer** | `src/core/tokenizer.{h,cpp}` — **`6/6` and `78/78` exact** vs HF, decode round-trips on all of them |
-| Sampler / server | not built |
-| Model weights | **missing** — M4 (~360 GB) |
+| **Sampler** | `src/core/sampler.{h,cpp}` — temp 0 argmax, nucleus sampling from a seeded xorshift (`seed = 6700`) |
+| **Server** | `src/serve/n22_serve.cpp` — `/health`, `/v1/models`, `/v1/chat/completions` (SSE + JSON), Qwen chat template |
+| Model weights | **missing** — M4 (~360 GB); server runs a `StubModel` through the `IModel` seam |
+
+```powershell
+.\build\n22_serve.exe 8199
+```
+
+Verified (`observed`): `/health` returns `status=ok`, `/v1/models` lists the model, a non-stream call
+returns generated text with `prompt_tokens`/`completion_tokens`, and a streaming call returns HTTP 200
+with 12 SSE `data:` frames plus `[DONE]`. The stub's output starts mid-phrase because its pattern index
+is driven by total history length — cosmetic, and it disappears once a real model sits behind the seam.
+
 
 The port reproduces the Qwen `Split` regex for ASCII, including its backtracking behaviour on
 `\s+(?!\S)` (a run followed by text yields all but its last whitespace character — that one detail was

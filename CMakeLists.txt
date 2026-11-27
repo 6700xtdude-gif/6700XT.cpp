@@ -196,3 +196,13 @@ target_link_libraries(n22_m38_attn_cost PRIVATE bcrypt)
 add_executable(n22_tok_test src/bench/tok_test.cpp src/core/tokenizer.cpp)
 target_include_directories(n22_tok_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_compile_options(n22_tok_test PRIVATE /W4 /permissive- /utf-8 /EHsc)
+
+# Gate 2 - OpenAI-compatible server (stub model until M4 weights exist)
+add_executable(n22_serve
+  src/serve/n22_serve.cpp
+  src/core/tokenizer.cpp
+  src/core/sampler.cpp)
+target_include_directories(n22_serve PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_compile_definitions(n22_serve PRIVATE NOMINMAX)
+target_compile_options(n22_serve PRIVATE /W4 /permissive- /utf-8 /EHsc)
+target_link_libraries(n22_serve PRIVATE ws2_32)
