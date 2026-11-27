@@ -304,7 +304,31 @@ the difference between 5/6 and 6/6). `scripts/build_tokenizer_txt.py` flattens `
 punctuation rule. All recorded vectors are ASCII; Unicode text is unverified.
 
 
-### Fixed on the way: AVX2 worker-pool hang (`Observed`)
+### M3.10 — Synthetic graph orchestration (`Observed` 2026-11-27)
+
+```powershell
+.\build\n22_graph_canary.exe reports\m3_10_graph.json 8
+```
+
+A full graph on real kernels with no downloaded weights: tokenize → embed → **GDN layer → QSA layer** →
+final norm → lm_head → argmax sample → detokenize. Architecture is `specs/synthetic_tiny.model_spec.json`
+(hidden 256, 2 layers, 16 experts, vocab 1024); weights are deterministic at `seed = 6700`.
+
+| Result | Value |
+| :--- | ---: |
+| Prompt ids | `"Hello, world!"` → 4 |
+| Generated ids | `670 383 610 882 447 975 888 719` |
+| Time | 61.8 ms for 8 tokens |
+| Determinism | **bit-identical across two runs** (after resetting KV/GDN state per sequence) |
+
+Output text is gibberish by construction (random weights); the point is that the orchestration is
+real: routing, expert dispatch, residual combine, norm and logits all execute through the same kernels
+M2 validated. Embedding is a host-side table gather and the final RMSNorm is host-side; the layers and
+`lm_head` run on the GPU.
+
+### Fixed on the way: AVX2 worker-pool hang (\Observed\)
+
+
 
 
 
