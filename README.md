@@ -213,7 +213,40 @@ come from the deterministic synthetic sequence, not real text, and the fixtures 
   residency by observed frequency rather than by expert id. Do not expect VRAM alone to remove the
   DDR4 path.
 
+### M3.7 — LRU residency prototype (`Observed` 2026-11-27)
+
+```powershell
+.\build\n22_m37_lru.exe reports\m3_7_lru.json
+```
+
+Adaptive hot set per layer type, updated from the routing that actually happened; residency selects the
+GPU path vs the AVX2 path (all weights are in VRAM, so this models the *compute* consequence).
+
+| Cap | Policy | tok/s | hit rate |
+| ---: | :--- | ---: | ---: |
+| 8 | static | 7.08 | 74.1 % |
+| 8 | LRU | 7.24 | 74.0 % |
+| 16 | static | 7.87 | 96.3 % |
+| 16 | LRU | 7.68 | 96.1 % |
+| 32 | static | 7.96 | 99.6 % |
+| 32 | LRU | 8.09 | 99.2 % |
+| 66 | LRU | 8.17 | 99.2 % |
+
+- **Hit rate is easy:** with `9.11/10` token-to-token stability, 8 adaptive slots already cover 74 % of
+  routed slots and 16 cover 96 %. Tier 1B-sized residency would clear ~96 % after warmup — better than
+  the static coverage curve in M3.6 suggested.
+- **Throughput does not follow:** `74 % -> 99 %` hit rate buys `7.08 -> 8.17 tok/s` (+15 %). **One CPU
+  expert per layer costs nearly as much as seven**, because the cost is the per-layer synchronisation,
+  not the CPU compute. That single fact explains M3.5 (placement) and M3.7 (hit rate) together.
+- **LRU ≈ static** on this workload: routing here is dominated by a small stable set, so a static
+  first-N set scores the same. No evidence that smarter eviction helps.
+- **Conclusion:** partial residency is not a throughput lever. Only two things move the number —
+  **zero CPU experts** (`16.78 tok/s` when everything is resident) or **overlapping the wait**
+  (`15.01 tok/s` interleaved with a 3/7 split).
+
 ### Fixed on the way: AVX2 worker-pool hang (`Observed`)
+
+
 
 
 

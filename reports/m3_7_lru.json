@@ -1,0 +1,16 @@
+{
+  "tool": "Taylormade n22_m37_lru",
+  "timestamp_local": "2026-11-27T13:51:38",
+  "spec_sha256": "b902f63f9c600bd809652f73b71a61e3c90dfcfaea2d2d5011296c91e53f51cd",
+  "i5_preflight": {"host_uptime_min": 2885.35, "vram_dedicated_mib": 489.73, "vram_under_10800_mib": true},
+  "config": {"tokens": 16, "layers": 48, "top_k": 10, "gdn_present": 66, "qsa_present": 41, "note": "residency selects the compute path; all weights are VRAM-resident"},
+  "results": [
+    {"cap": 8, "policy": "static", "tok_s": 7.07733, "hit_pct": 74.0755, "wall_ms": 2260.74},
+    {"cap": 8, "policy": "lru", "tok_s": 7.24061, "hit_pct": 74.0234, "wall_ms": 2209.76},
+    {"cap": 16, "policy": "static", "tok_s": 7.87034, "hit_pct": 96.263, "wall_ms": 2032.95},
+    {"cap": 16, "policy": "lru", "tok_s": 7.67865, "hit_pct": 96.1328, "wall_ms": 2083.7},
+    {"cap": 32, "policy": "static", "tok_s": 7.96175, "hit_pct": 99.5964, "wall_ms": 2009.61},
+    {"cap": 32, "policy": "lru", "tok_s": 8.09177, "hit_pct": 99.2188, "wall_ms": 1977.32},
+    {"cap": 66, "policy": "lru", "tok_s": 8.16762, "hit_pct": 99.2188, "wall_ms": 1958.96}
+  ]
+}
