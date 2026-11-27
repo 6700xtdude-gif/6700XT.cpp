@@ -153,9 +153,10 @@ passes vs one M=2 pass:
   arithmetic-neutral (same accumulation order per row).
 - **Not 2×:** halving weight traffic makes the kernel instruction-bound — effective bandwidth drops
   `193.4 -> 142.7 GB/s`. `1.48×` is the honest ceiling for this tile shape, not the ideal `2×`.
-- **Consequence for `D2`:** MTP `k=2` alone moves a split-plane token from `~177` to `~120 ms`
-  (`~8.3 tok/s`); it does **not** reach `12`. `D2` needs the stack — hot experts in VRAM, the
-  two-stream overlap, *and* `k=2` verification — not any single lever.
+- **Consequence for `D2`:** only the dense portion batches, so `k=2` alone moves a split-plane token
+  from `177` to ~`137 ms` (dense `125.2 -> 84.6` + expert `51.9`), i.e. ~`7.3 tok/s`. It does **not**
+  reach `12`. `D2` needs the stack — hot experts in VRAM, the two-stream overlap, *and* `k=2`
+  verification — not any single lever.
 
 ### Fixed on the way: AVX2 worker-pool hang (`Observed`)
 
