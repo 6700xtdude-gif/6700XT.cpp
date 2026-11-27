@@ -29,6 +29,18 @@ struct QuantizedTensor {
 QuantizedTensor QuantizeMatrix(const std::string& name, const float* data,
                                uint32_t rows, uint32_t cols, QuantType q);
 
+// Scale-search control. The default path already does a 7-point MSE sweep; this
+// lets a caller turn it off or widen the grid, so the benefit can be measured
+// rather than assumed.
+struct ScaleSearchOptions {
+  bool enabled = true;
+  const float* alphas = nullptr;  // nullptr keeps the built-in grid
+  int n_alphas = 0;
+};
+
+QuantizedTensor QuantizeMatrixEx(const std::string& name, const float* data, uint32_t rows,
+                                 uint32_t cols, QuantType q, const ScaleSearchOptions& opt);
+
 std::vector<float> DequantizeMatrix(const QuantizedTensor& qt);
 
 struct PackedTensorInput {

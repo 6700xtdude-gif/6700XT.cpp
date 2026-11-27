@@ -89,8 +89,8 @@ struct ProbeStat {
 // shape of x matters. Gaussian and heavy-tailed inputs bracket the realistic
 // range without needing the true activation distribution.
 ProbeStat ProbeMatrix(const std::vector<float>& src, uint32_t rows, uint32_t cols, QuantType q,
-                      uint64_t seed, int trials) {
-  const QuantizedTensor qt = QuantizeMatrix("probe", src.data(), rows, cols, q);
+                      uint64_t seed, int trials, const ScaleSearchOptions& opt) {
+  const QuantizedTensor qt = QuantizeMatrixEx("probe", src.data(), rows, cols, q, opt);
   const std::vector<float> dq = DequantizeMatrix(qt);
 
   ProbeStat st;
@@ -133,7 +133,8 @@ ProbeStat ProbeMatrix(const std::vector<float>& src, uint32_t rows, uint32_t col
       const double rel = std::sqrt(d2) / (std::sqrt(n2) + 1e-30);
       if (mode == 0) {
         acc_g += rel;
-        acc_cos += (a2 > 0 && b2 > 0) ? (dot / (std::sqrt(a2) * std::sqrt(b2))) : 1.0;
+        // A zero reconstruction is not "perfectly similar": report 0, not 1.
+        acc_cos += (a2 > 0 && b2 > 0) ? (dot / (std::sqrt(a2) * std::sqrt(b2))) : 0.0;
       } else {
         acc_h += rel;
       }
@@ -332,29 +333,53 @@ int wmain(int argc, wchar_t** argv) {
                   stacked->name.c_str(), static_cast<unsigned long long>(n_exp), rows, cols,
                   QuantTypeName(q), stride);
 
+      // Three scale-search configurations, so the benefit of the existing MSE
+      // sweep is measured rather than assumed, and leftover headroom is visible.
+      static const float kWide[25] = {0.55f, 0.58f, 0.61f, 0.64f, 0.67f, 0.70f, 0.73f, 0.76f,
+                                      0.79f, 0.82f, 0.85f, 0.88f, 0.91f, 0.94f, 0.97f, 1.00f,
+                                      1.03f, 1.06f, 1.09f, 1.12f, 1.15f, 1.18f, 1.21f, 1.24f,
+                                      1.27f};
+      ScaleSearchOptions opts3[3];
+      opts3[0].enabled = false;                     // alpha = 1.0 only
+      opts3[1].enabled = true;                      // built-in 7-point sweep
+      opts3[2].enabled = true;                      // wide 25-point sweep
+      opts3[2].alphas = kWide;
+      opts3[2].n_alphas = 25;
+      static const char* kNames[3] = {"no search (alpha=1.0)", "built-in 7-point",
+                                      "wide 25-point"};
+
       std::vector<uint8_t> raw;
       std::vector<float> slice;
+      double acc[3][3] = {{0}};  // [config][weight, gauss, heavy]
+      double acc_cos[3] = {0, 0, 0};
+      int used = 0;
       for (int k = 0; k < want; ++k) {
         const uint64_t e = static_cast<uint64_t>(k) * stride;
         if (e >= n_exp) break;
         if (!st.ReadRawRange(*stacked, e * per_expert, per_expert, raw, err)) break;
         if (!st.ConvertToF32(stacked->dtype, raw.data(), raw.size(), slice, err)) break;
-        const ProbeStat ps = ProbeMatrix(slice, rows, cols, q, 6700u + e, 4);
-        probe_w += ps.weight_rel_l2;
-        probe_out_gauss += ps.out_rel_gauss;
-        probe_out_heavy += ps.out_rel_heavy;
-        probe_cos += ps.out_cos_gauss;
-        ++probe_done;
+        for (int c = 0; c < 3; ++c) {
+          const ProbeStat ps = ProbeMatrix(slice, rows, cols, q, 6700u + e, 4, opts3[c]);
+          acc[c][0] += ps.weight_rel_l2;
+          acc[c][1] += ps.out_rel_gauss;
+          acc[c][2] += ps.out_rel_heavy;
+          acc_cos[c] += ps.out_cos_gauss;
+        }
+        ++used;
       }
-      if (probe_done > 0) {
-        probe_w /= probe_done;
-        probe_out_gauss /= probe_done;
-        probe_out_heavy /= probe_done;
-        probe_cos /= probe_done;
-        std::printf("[probe] %d experts, %d trials each\n", probe_done, 4);
-        std::printf("[probe] weight rel_L2        : %.4e\n", probe_w);
-        std::printf("[probe] output rel_L2 (gauss) : %.4e  cos %.6f\n", probe_out_gauss, probe_cos);
-        std::printf("[probe] output rel_L2 (heavy) : %.4e\n", probe_out_heavy);
+      if (used > 0) {
+        std::printf("[probe] %d experts, 4 trials each\n", used);
+        std::printf("[probe] %-24s %12s %12s %12s %10s\n", "scale search", "weight", "out gauss",
+                    "out heavy", "cos");
+        for (int c = 0; c < 3; ++c) {
+          std::printf("[probe] %-24s %12.4e %12.4e %12.4e %10.6f\n", kNames[c], acc[c][0] / used,
+                      acc[c][1] / used, acc[c][2] / used, acc_cos[c] / used);
+        }
+        probe_w = acc[1][0] / used;
+        probe_out_gauss = acc[1][1] / used;
+        probe_out_heavy = acc[1][2] / used;
+        probe_cos = acc_cos[1] / used;
+        probe_done = used;
       }
     }
   }

@@ -563,12 +563,39 @@ Three things follow.
    identity is exact (`E‖ΔW x‖² / E‖W x‖² = ‖ΔW‖²_F / ‖W‖²_F`), so the quantiser's error is
    white — it neither cancels nor amplifies. **8.8% is the true operator-level cost of
    Q4_G32, not a measurement artefact.**
-3. **There is no free input-dependent win available.** Improving quality therefore has to
-   come from the quantiser itself, not from caching or scheduling. The current one is a
-   per-group min/max scale; M2's 7-point MSE scale search cut error substantially on the
-   router, and the same treatment on experts is the obvious next lever.
+3. **There is no free input-dependent win available.** Improving quality has to come from
+   the quantiser itself, not from caching or scheduling.
 
-Q3 at `18%` looks too lossy to be the answer to the capacity problem. That leaves Q8
-(128 GB of experts, does not fit RAM at all) versus a better 4-bit — which is a design
-decision, not a measurement one.
+### Is the scale search already earning its keep? (`Observed` 2026-11-27)
+
+The quantiser already runs a 7-point MSE scale sweep (`0.68 … 1.00 ×` the min/max scale)
+for Q4 and Q3; it is not a bare min/max scale. Rather than assume that helps, the probe
+measures all three configurations:
+
+| Quant | Config | Weight rel_L2 | Out rel_L2 | Cos |
+|---|---|---:|---:|---:|
+| Q4_G32 | no search (`α = 1.0`) | `9.28e-2` | `9.23e-2` | `0.995774` |
+| Q4_G32 | **built-in 7-point** | **`8.79e-2`** | `8.79e-2` | `0.996131` |
+| Q4_G32 | wide 25-point | `8.71e-2` | `8.69e-2` | `0.996216` |
+| Q3_G32 | no search | `2.09e-1` | `2.08e-1` | `0.979084` |
+| Q3_G32 | built-in 7-point | `1.81e-1` | `1.81e-1` | `0.983463` |
+| Q3_G32 | wide 25-point | `1.81e-1` | `1.80e-1` | `0.983604` |
+
+The existing sweep is worth **5.3% at Q4 and 13% at Q3**. But widening the grid from 7 to
+25 points buys only **0.9% at Q4 and 0.3% at Q3** — **the scale dimension is exhausted.**
+
+The residual `8.7%` is inherent to one scale per 32 symmetric 4-bit weights. Reducing it
+further needs a different representation (a per-group zero point, or smaller groups), which
+is a container and shader change, not a tuning knob. Q8 sits 16× closer at `5.4e-3`.
+
+**So the expert-precision choice is a capacity choice, not a quality-tuning one:** Q4 is
+what makes `D2` reachable at all, because 68 GB of Q4 experts fits ~75% in RAM while 128 GB
+of Q8 experts fits none of it. The honest position is to keep Q4 and let Gate 3 on real
+text be the arbiter.
+
+A bug worth recording from this experiment: with the scale search disabled, the scale was
+left at zero, so the whole tensor quantised to zeros. The probe reported
+`rel_L2 = 1.0` with `cos = 1.0`, which is self-contradictory — that contradiction is what
+surfaced it. A silent all-zero quantisation in a store build would have been invisible
+until the model produced nonsense.
 

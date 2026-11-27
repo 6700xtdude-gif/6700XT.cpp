@@ -61,6 +61,11 @@ float Bf16ToF32(uint16_t b) {
 
 QuantizedTensor QuantizeMatrix(const std::string& name, const float* data,
                                uint32_t rows, uint32_t cols, QuantType q) {
+  return QuantizeMatrixEx(name, data, rows, cols, q, ScaleSearchOptions{});
+}
+
+QuantizedTensor QuantizeMatrixEx(const std::string& name, const float* data, uint32_t rows,
+                                 uint32_t cols, QuantType q, const ScaleSearchOptions& opt) {
   QuantizedTensor qt;
   qt.name = name;
   qt.rows = rows;
@@ -101,14 +106,23 @@ QuantizedTensor QuantizeMatrix(const std::string& name, const float* data,
     if (q == QuantType::Q8_G32) {
       hs = (raw_scale > 0.0f) ? F32ToF16(raw_scale) : 0u;
       sc = F16ToF32(hs);
-    } else if (raw_scale > 0.0f) {
-      constexpr float kAlphas[7] = {0.68f, 0.74f, 0.80f, 0.86f, 0.92f, 0.96f, 1.00f};
+    } else if (raw_scale > 0.0f && !opt.enabled) {
+      // Search disabled: use the min/max scale directly. Leaving the scale at
+      // zero here would silently quantise the whole tensor to zeros.
+      hs = F32ToF16(raw_scale);
+      sc = F16ToF32(hs);
+    } else if (raw_scale > 0.0f && opt.enabled) {
+      constexpr float kDefaultAlphas[7] = {0.68f, 0.74f, 0.80f, 0.86f, 0.92f, 0.96f, 1.00f};
+      const bool custom = (opt.alphas != nullptr && opt.n_alphas > 0);
+      const float* alphas = custom ? opt.alphas : kDefaultAlphas;
+      const int n_alphas = custom ? opt.n_alphas : 7;
       const int lo = (q == QuantType::Q4_G32) ? -8 : -4;
       const int hi = (q == QuantType::Q4_G32) ? 7 : 3;
       double best_err = 1e300;
       uint16_t best_hs = F32ToF16(raw_scale);
       float best_sc = F16ToF32(best_hs);
-      for (float alpha : kAlphas) {
+      for (int a = 0; a < n_alphas; ++a) {
+        const float alpha = alphas[a];
         uint16_t cand_hs = F32ToF16(raw_scale * alpha);
         float cand_sc = F16ToF32(cand_hs);
         if (cand_sc <= 0.0f) continue;
