@@ -548,6 +548,57 @@ the runtime both use.
 
 ---
 
+## QSA: LDS capacity and the sparse indexer (`Observed` 2026-11-27)
+
+Two long-standing gaps closed, and one of them changed a claim.
+
+### The LDS cap was real, and is now enforced
+
+`m2_qsa_attn.hlsl` held `groupshared float s_scores[1024]` with no relationship to the
+shader's actual sequence length. Mode 2 indexes that array by **token**, so any run past
+1024 positions wrote outside it. Mode 1 indexes by **block** (`seq / compress`), so the
+indexer was fine to 4096 the whole time — the cap only ever threatened attention.
+
+The three LDS sizes now come from CMake (`TM_QSA_MAX_SEQ`, `TM_QSA_MAX_HEAD_DIM`,
+`TM_QSA_INDEXER_FLOATS`), passed to both `dxc` and the C++ targets from the same variables,
+with `src/core/qsa_limits.h` sharing them. `EmitDenseAndRouter` refuses to run past
+`kN22QsaMaxSeq` and exits with a message naming the limit and the remedy. These are kernel
+capacities, not model dimensions, so they deliberately sit outside invariant I1.
+
+The guard is exercised, not just written: `n22_qsa_index_probe --trip-guard` drives one
+position past the cap and must abort with `exit 3`.
+
+I1 now also audits `src/io` and `src/tools`, which were outside it while holding the reader
+and packer. Both were clean.
+
+### The sparse indexer now has coverage
+
+Every M2/M3 run used `seq_len <= 64` against `indexer_budget = 2048`, so the visibility mask
+was all ones everywhere and top-K block selection had never executed. `n22_qsa_index_probe`
+drives a real layer 3 past the budget:
+
+| seq | visible | expected |
+|---:|---:|---:|
+| 64 | 64 | 64 |
+| 1024 | 1024 | 1024 |
+| 2048 | 2048 | 2048 |
+| **2052** | **2048** | 2048 |
+| **4096** | **2048** | 2048 |
+
+At or below the budget the mask is dense, which is the correct result for short context —
+so the earlier numbers were not wrong, they were **untested above 2048**. Above it, exactly
+`min(budget/compress, n_blk)` blocks survive and the mask is reproducible across runs.
+`reports/m4_11_qsa_index_probe.json`.
+
+**Runtime: 11.4 minutes.** It is ~11,300 sequential dispatches with a wait after each. Treat
+it as a soak test, not a quick gate.
+
+**Still open:** context beyond 4096 needs either a larger `TM_QSA_MAX_SEQ` (LDS is 16 KB of
+the 64 KB workgroup budget at 4096) or a genuinely tiled attention kernel. Nothing above
+4096 is validated.
+
+---
+
 ## `.n22` packer for real shards (`Observed` 2026-11-27)
 
 `n22_pack_real` turns a real safetensors shard into a `.n22` store. It is deliberately

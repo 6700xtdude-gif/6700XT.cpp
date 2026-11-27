@@ -418,7 +418,7 @@ void CompareVecs(const std::vector<float>& got, const std::vector<float>& ref, d
 }
 
 bool CheckInvariantI1(std::string& detail) {
-  const std::vector<std::string> dirs = {"src/core", "src/pack", "shaders"};
+  const std::vector<std::string> dirs = {"src/core", "src/pack", "src/io", "src/tools", "shaders"};
   const std::vector<std::string> forbidden = {"2560", "10240", "6144", "248320", "2764800"};
   for (const auto& dir : dirs) {
     if (!fs::exists(dir)) continue;
@@ -439,7 +439,7 @@ bool CheckInvariantI1(std::string& detail) {
       }
     }
   }
-  detail = "0 hardcoded model constants in src/core, src/pack, shaders/m2_*.hlsl";
+  detail = "0 hardcoded model constants in src/core, src/pack, src/io, src/tools, shaders/m2_*.hlsl";
   return true;
 }
 

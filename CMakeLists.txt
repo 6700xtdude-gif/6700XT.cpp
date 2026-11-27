@@ -9,6 +9,15 @@ if(NOT DXC_EXE)
 endif()
 message(STATUS "Taylormade: dxc = ${DXC_EXE}")
 
+# QSA kernel LDS capacities. Kernel limits, not model dimensions: they bound how
+# much a workgroup holds in groupshared memory, and must agree between dxc and C++.
+set(TM_QSA_MAX_SEQ 4096 CACHE STRING "QSA attention: max sequence length held in LDS")
+set(TM_QSA_MAX_HEAD_DIM 256 CACHE STRING "QSA attention: max head dim held in LDS")
+set(TM_QSA_INDEXER_FLOATS 512 CACHE STRING "QSA indexer: heads * head dim")
+add_compile_definitions(TM_QSA_MAX_SEQ=${TM_QSA_MAX_SEQ}
+                        TM_QSA_MAX_HEAD_DIM=${TM_QSA_MAX_HEAD_DIM}
+                        TM_QSA_INDEXER_FLOATS=${TM_QSA_INDEXER_FLOATS})
+
 set(TM_GEN ${CMAKE_BINARY_DIR}/generated)
 file(MAKE_DIRECTORY ${TM_GEN})
 
@@ -46,7 +55,9 @@ tm_shader(SH_M2_SWIGLU m2_swiglu      ${CMAKE_SOURCE_DIR}/shaders/m2_swiglu.hlsl
 tm_shader(SH_M2_NORMS  m2_norms       ${CMAKE_SOURCE_DIR}/shaders/m2_norms.hlsl       main cs_6_6)
 tm_shader(SH_M2_HC     m2_hc_residual ${CMAKE_SOURCE_DIR}/shaders/m2_hc_residual.hlsl main cs_6_6)
 tm_shader(SH_M2_GDN    m2_gdn_decode  ${CMAKE_SOURCE_DIR}/shaders/m2_gdn_decode.hlsl  main cs_6_6)
-tm_shader(SH_M2_QSA    m2_qsa_attn    ${CMAKE_SOURCE_DIR}/shaders/m2_qsa_attn.hlsl    main cs_6_6)
+tm_shader(SH_M2_QSA    m2_qsa_attn    ${CMAKE_SOURCE_DIR}/shaders/m2_qsa_attn.hlsl    main cs_6_6
+  -DTM_QSA_MAX_SEQ=${TM_QSA_MAX_SEQ} -DTM_QSA_MAX_HEAD_DIM=${TM_QSA_MAX_HEAD_DIM}
+  -DTM_QSA_INDEXER_FLOATS=${TM_QSA_INDEXER_FLOATS})
 tm_shader(SH_M2_MOE    m2_moe_router  ${CMAKE_SOURCE_DIR}/shaders/m2_moe_router.hlsl  main cs_6_6)
 
 # M3 Shaders
@@ -265,3 +276,17 @@ add_executable(n22_pack_real
   src/pack/shard_pack.cpp)
 tm_dx12_target(n22_pack_real)
 target_link_libraries(n22_pack_real PRIVATE bcrypt)
+
+# M4 - QSA sparse indexer coverage probe (drives a real layer past indexer_budget)
+add_executable(n22_qsa_index_probe
+  src/bench/qsa_index_probe.cpp
+  src/core/layer_runtime.cpp
+  src/core/model_spec.cpp
+  src/core/dx12_context.cpp
+  src/core/cpu_avx2_worker.cpp
+  src/pack/n22_pack.cpp
+  ${SH_M2_F32} ${SH_M2_Q8} ${SH_M2_Q4} ${SH_M2_Q3} ${SH_M2_SWIGLU}
+  ${SH_M2_NORMS} ${SH_M2_HC} ${SH_M2_GDN} ${SH_M2_QSA} ${SH_M2_MOE} ${SH_M3_Q4M4})
+tm_dx12_target(n22_qsa_index_probe)
+target_compile_options(n22_qsa_index_probe PRIVATE /arch:AVX2)
+target_link_libraries(n22_qsa_index_probe PRIVATE bcrypt)

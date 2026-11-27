@@ -1,0 +1,14 @@
+{
+  "budget": 2048,
+  "compress": 4,
+  "kernel_max_seq": 4096,
+  "eviction_observed": true,
+  "pass": true,
+  "cases": [
+    {"seq": 64, "visible": 64, "expected": 64, "ok": true},
+    {"seq": 1024, "visible": 1024, "expected": 1024, "ok": true},
+    {"seq": 2048, "visible": 2048, "expected": 2048, "ok": true},
+    {"seq": 2052, "visible": 2048, "expected": 2048, "ok": true},
+    {"seq": 4096, "visible": 2048, "expected": 2048, "ok": true}
+  ]
+}

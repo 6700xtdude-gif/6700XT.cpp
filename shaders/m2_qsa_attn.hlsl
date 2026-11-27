@@ -37,10 +37,20 @@ cbuffer QsaParams : register(b0)
     uint  g_comp;
 };
 
-groupshared float s_buf[256];
+#ifndef TM_QSA_MAX_SEQ
+#define TM_QSA_MAX_SEQ 4096
+#endif
+#ifndef TM_QSA_MAX_HEAD_DIM
+#define TM_QSA_MAX_HEAD_DIM 256
+#endif
+#ifndef TM_QSA_INDEXER_FLOATS
+#define TM_QSA_INDEXER_FLOATS 512
+#endif
+
+groupshared float s_buf[TM_QSA_MAX_HEAD_DIM];
 groupshared float s_wave[8];
-groupshared float s_iq[4 * 128];
-groupshared float s_scores[1024];
+groupshared float s_iq[TM_QSA_INDEXER_FLOATS];
+groupshared float s_scores[TM_QSA_MAX_SEQ];
 
 float FastSigmoid(float v) { return 1.0f / (1.0f + exp(-clamp(v, -40.0f, 40.0f))); }
 

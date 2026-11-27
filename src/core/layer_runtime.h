@@ -84,6 +84,11 @@ class TaylormadeLayerRunner {
 
   // Persistent layer state
   GpuBuffer conv_state, gdn_s, k_cache, v_cache, idx_k_raw, vis_mask;
+
+  // Visibility mask readback, for tests that need to observe sparse attention.
+  uint32_t MaxSeq() const { return max_seq_; }
+  bool ReadVisMask(std::vector<uint32_t>& out);
+  uint32_t max_seq_ = 0;
   // Scratch activations
   GpuBuffer b_hyper, b_normed, b_low, b_up, b_mixed, b_inj_raw, b_inj_w;
   GpuBuffer b_qkv, b_z, b_b, b_a, b_conv_out, b_attn_out, b_sub_out;

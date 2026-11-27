@@ -4,6 +4,8 @@
 
 #include "core/layer_runtime.h"
 
+#include "core/qsa_limits.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -208,6 +210,7 @@ bool TaylormadeLayerRunner::Init(Dx12Context* d, CpuAvx2Worker* c, const ModelSp
     v_cache = mk(max_seq * sp.attn_kv_dim());
     idx_k_raw = mk(max_seq * sp.indexer_head_dim);
     vis_mask = mk(max_seq);
+    max_seq_ = max_seq;
     b_q_gate = mk(sp.num_attention_heads * 2u * sp.head_dim);
     b_k_raw = mk(sp.attn_kv_dim()); b_v_raw = mk(sp.attn_kv_dim());
     b_idx_qk = mk(sp.indexer_qk_out_dim());
@@ -241,6 +244,15 @@ bool TaylormadeLayerRunner::Init(Dx12Context* d, CpuAvx2Worker* c, const ModelSp
                                    D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
   return b_cpu_rebar_out.res != nullptr && b_rb_small.res != nullptr &&
          b_top_w_stage.res != nullptr;
+}
+
+bool TaylormadeLayerRunner::ReadVisMask(std::vector<uint32_t>& out) {
+  if (!vis_mask.res || max_seq_ == 0) {
+    out.clear();
+    return false;
+  }
+  out.assign(max_seq_, 0u);
+  return dx->ReadbackImmediate(vis_mask, out.data(), static_cast<uint64_t>(max_seq_) * 4ull);
 }
 
 void TaylormadeLayerRunner::ResetState() {
@@ -407,6 +419,17 @@ void TaylormadeLayerRunner::EmitDenseAndRouter(uint32_t pos) {
     EmitGemv("self_attn.indexer.index_qk_proj.weight", b_mixed.va, b_idx_qk.va);
     dx->UavBarrier(b_q_gate); dx->UavBarrier(b_k_raw); dx->UavBarrier(b_v_raw); dx->UavBarrier(b_idx_qk);
 
+    // Mode 2 keeps one score per position in LDS. Exceeding that is not a
+    // performance problem, it is a shader writing past its own groupshared
+    // array, so it has to fail loudly rather than produce plausible nonsense.
+    if (pos + 1u > kN22QsaMaxSeq) {
+      std::fprintf(stderr,
+                   "FATAL: QSA at position %u exceeds the kernel LDS capacity (%u). "
+                   "Raise TM_QSA_MAX_SEQ or tile the attention kernel.\n",
+                   pos, kN22QsaMaxSeq);
+      std::fflush(stderr);
+      std::exit(3);
+    }
     dx->list->SetPipelineState(dx->pso_qsa.Get());
     float theta_f = static_cast<float>(sp.rope_theta);
     auto set_qsa = [&](uint32_t mode) {
