@@ -82,6 +82,7 @@ endif()
 # M2 — Hybrid Layer Equivalence + K2 Split-Plane Benchmark
 add_executable(n22_m2_verify
   src/bench/m2_layer_verify.cpp
+  src/core/layer_runtime.cpp
   src/core/model_spec.cpp
   src/core/dx12_context.cpp
   src/core/cpu_avx2_worker.cpp
@@ -104,3 +105,17 @@ add_executable(n22_m3_opt_probe
 tm_dx12_target(n22_m3_opt_probe)
 target_compile_options(n22_m3_opt_probe PRIVATE /arch:AVX2)
 target_link_libraries(n22_m3_opt_probe PRIVATE bcrypt winhttp)
+
+# M3.1 — 48-layer depth-loop orchestrator canary (S1 vs fused S2, determinism gate I7)
+add_executable(n22_m31_depth
+  src/bench/m3_1_depth.cpp
+  src/core/layer_runtime.cpp
+  src/core/model_spec.cpp
+  src/core/dx12_context.cpp
+  src/core/cpu_avx2_worker.cpp
+  src/pack/n22_pack.cpp
+  ${SH_M2_F32} ${SH_M2_Q8} ${SH_M2_Q4} ${SH_M2_Q3} ${SH_M2_SWIGLU}
+  ${SH_M2_NORMS} ${SH_M2_HC} ${SH_M2_GDN} ${SH_M2_QSA} ${SH_M2_MOE} ${SH_M3_Q4M4})
+tm_dx12_target(n22_m31_depth)
+target_compile_options(n22_m31_depth PRIVATE /arch:AVX2)
+target_link_libraries(n22_m31_depth PRIVATE bcrypt)

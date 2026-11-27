@@ -49,3 +49,50 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
   - **Arm 2 (Sequential GPU -> CPU AVX2):** `2.213 ms/layer` (`gpu 1.432 + cpu 0.777`) => `9.4 tok/s` (48L).
   - **Arm 3 (Concurrent Split-Plane):** `2.020 ms/layer` (`fused 1.891 ms`) => **`10.3 tok/s`** (**`11.0 tok/s` fused**) — **+31% faster than Arm 1 ReBAR upload (`K2 PASS`)**.
   - **Concurrent DDR4 Bandwidth (`I6`):** `26.1 GB/s` standalone -> `26.1 GB/s` concurrent with active GPU dispatches (`0` CPU slowdown; concurrent GPU+CPU 1-list step completed in `0.670 ms`). Evidence: `reports/m2_layer_verify.json`.
+
+## Milestone 3 — Depth-Loop Canary (`Observed` 2026-11-27)
+
+```powershell
+.\build\n22_m31_depth.exe reports\m3_1_depth.json
+$env:TM_M31_GPU_ONLY=1; .\build\n22_m31_depth.exe reports\m3_1_gpu_only.json
+```
+
+Runs a **full 48-layer token pass** in the model's real `3:1` pattern (36 GDN + 12 QSA) from the
+real `Qwen3.8-Flash-Next` Layer 0 / Layer 3 fixtures. Weights repeat across depth; shapes, layer
+mix, KV/GDN state updates and expert traffic do not. This measures **orchestration cost**, not
+model quality.
+
+| Schedule | ms/token (48L) | tok/s | dense | expert | combine | submits | Determinism |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
+| **S1** — 3 submits/layer, hyper via CPU each layer | `249.1` | `4.01` | `142.0` | `53.1` | `7.2` | `192` | bit-identical |
+| **S2** — 2 submits/layer, combine fused into next dense | `177.7` | `5.63` | `122.0` | `51.9` | `0.1` | `145` | bit-identical |
+
+- **Fusion is real and safe:** S2 is **28.7% faster** than S1 and emits the **identical** output hash
+  (`d58d9944…`), so the fused residual schedule is numerically equivalent (`I7`).
+- **Honest routing:** the fixtures carry only the experts real calibration traffic touched (66 of 512
+  for L0, 41 for L3). The router now takes a **0/1 availability mask**, so all 10 top-k slots land on
+  experts that exist (`100%` present) instead of vanishing into a 97%-empty table. Unmasked, the same
+  run reported an optimistic `22.4 tok/s` while silently dropping 97% of expert work — that number is
+  withdrawn.
+- **Below `D2`:** `5.63 tok/s` on this canary vs the `>= 12.0 tok/s` floor. Dense GDN `2.22 ms/layer`,
+  QSA `3.51 ms/layer`; fixed per-layer cost is ~`0.9 ms` of blocking submits (including the 40 B
+  routing-weight upload) before any useful work.
+- **CPU-plane attribution:** with routing pinned to the 3 GPU-resident experts (`TM_M31_GPU_ONLY=1`)
+  the same schedule reaches `9.21 tok/s` and GDN dense falls to `1.18 ms/layer` — i.e. the split-plane
+  costs ~`1 ms/layer` on the dense pass, consistent with the M2 `I6` contention finding (`observed` at
+  the system level; *why* it bleeds into the following dense submit is still `hypothesis`).
+
+### Fixed on the way: AVX2 worker-pool hang (`Observed`)
+
+`CpuAvx2Worker` could **re-run a batch** (the spin-then-wait path fell through with a stale
+generation) and then deadlock its own phase-1 barrier: 10 threads spinning, main blocked in
+`WaitBatch()`. The M2 suite burned **10.5 h of wall clock** before being killed; after the fix the same
+suite completes in **42 s** with byte-identical results. The worker count is also captured before any
+thread starts instead of reading `threads_.size()` while that vector is still growing (`UB`).
+
+### Known traps added
+
+- `UploadImmediate()` opens and submits **its own** command list. Never call it (or anything that
+  uploads) between `BeginList()` and `Submit*()`.
+- The AVX2 workers read `CpuExpertJob` and input buffers asynchronously, so those buffers must outlive
+  the call that starts the batch.

@@ -1,0 +1,145 @@
+#pragma once
+// Taylormade shared layer runtime (SPEC-002 §4 backend seam).
+//
+// Lifted verbatim from the M2 verifier so the M2 equivalence suites and the M3
+// depth orchestrator drive the exact same kernels, packing and residency code.
+// Math is unchanged; the only additions are the composable phase API used by the
+// M3.1 pipeline (dense+router / expert pass / residual combine) and an opt-in
+// expert-subset mode for fixtures that carry only a slice of the expert table.
+
+#include "core/cpu_avx2_worker.h"
+#include "core/dx12_context.h"
+#include "core/model_spec.h"
+#include "pack/n22_pack.h"
+
+#include <cstdint>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace tmade {
+
+struct TensorData {
+  std::string name;
+  uint32_t rows = 0;
+  uint32_t cols = 0;
+  std::vector<float> f32;
+};
+
+struct LayerWeightsRaw {
+  std::unordered_map<std::string, TensorData> tensors;
+  const TensorData& Get(const std::string& suffix) const;
+  bool Has(const std::string& suffix) const { return tensors.find(suffix) != tensors.end(); }
+};
+
+// Reads the "TMFX" BF16 fixture exported by scripts/fetch_m2_qwen38_slice.py.
+bool LoadTmfxFixture(const std::string& path, uint32_t layer_idx, LayerWeightsRaw& out,
+                     std::string& err);
+
+struct GpuMatrixView {
+  D3D12_GPU_VIRTUAL_ADDRESS w_va = 0;
+  D3D12_GPU_VIRTUAL_ADDRESS s_va = 0;
+  uint32_t rows = 0;
+  uint32_t cols = 0;
+  QuantType q = QuantType::Q8_G32;
+};
+
+struct CpuMatrixView {
+  const uint8_t* w = nullptr;
+  const uint16_t* s = nullptr;
+  uint32_t rows = 0;
+  uint32_t cols = 0;
+  QuantType q = QuantType::Q4_G32;
+};
+
+struct PackedLayerPackage {
+  N22LoadedFile n22;
+  GpuBuffer vram_weights;
+  std::unordered_map<std::string, GpuMatrixView> gpu_views;
+  std::unordered_map<std::string, CpuMatrixView> cpu_views;
+  LayerWeightsRaw dequant_raw;
+};
+
+// Packs one layer into a .n22 file, uploads it, and builds GPU/CPU views.
+bool BuildAndUploadLayer(Dx12Context& dx, const ModelSpec& sp, LayerType ltype,
+                         const LayerWeightsRaw& raw, const std::vector<uint32_t>& expert_ids,
+                         uint32_t num_hot_gpu_experts, const std::string& n22_path,
+                         PackedLayerPackage& out, double& max_pack_rms_err, std::string& err,
+                         bool force_all_q8 = false);
+
+struct RoutingInfo {
+  std::vector<float> mixed;      // b_mixed readback (layer input to the expert path)
+  std::vector<uint32_t> top_idx; // router top-k
+  std::vector<float> top_w;      // router weights (renormalized after subset filtering)
+};
+
+class TaylormadeLayerRunner {
+ public:
+  ModelSpec sp;
+  LayerType ltype{};
+  Dx12Context* dx = nullptr;
+  CpuAvx2Worker* cpu = nullptr;
+  const PackedLayerPackage* pkg = nullptr;
+  std::unordered_map<uint32_t, bool> is_gpu_expert;
+
+  // Persistent layer state
+  GpuBuffer conv_state, gdn_s, k_cache, v_cache, idx_k_raw, vis_mask;
+  // Scratch activations
+  GpuBuffer b_hyper, b_normed, b_low, b_up, b_mixed, b_inj_raw, b_inj_w;
+  GpuBuffer b_qkv, b_z, b_b, b_a, b_conv_out, b_attn_out, b_sub_out;
+  GpuBuffer b_q_gate, b_k_raw, b_v_raw, b_idx_qk, b_qn, b_gate, b_iqn;
+  GpuBuffer b_rlogits, b_top_idx, b_top_w, b_sgate_u, b_sg, b_su, b_s_act, b_sd, b_moe_out;
+  GpuBuffer b_gpu_exp_gu, b_gpu_exp_act, b_gpu_exp_out;
+  GpuBuffer b_cpu_rebar_out;  // D3D12_HEAP_TYPE_GPU_UPLOAD: CPU AVX2 writes 10 KiB straight to VRAM
+  GpuBuffer b_rb_small;       // Readback for router top_idx/top_w + mixed + final hyper
+
+  bool Init(Dx12Context* d, CpuAvx2Worker* c, const ModelSpec& s, LayerType lt,
+            const PackedLayerPackage* p, const std::vector<uint32_t>& hot_gpu_ids,
+            uint32_t max_seq);
+  void ResetState();
+
+  // Fixtures that pack a subset of the 512-expert table cannot satisfy arbitrary
+  // router picks. When enabled, absent experts are dropped and the surviving
+  // top-k weights are renormalized to sum 1. Off by default (M2 behaviour).
+  void SetExpertSubsetMode(bool on) { allow_expert_subset_ = on; }
+
+  // Router availability mask (0/1 per expert). Fixtures carrying only a slice of the
+  // expert table use this so all top-k slots land on experts that actually exist.
+  // Calls UploadImmediate internally: invoke it outside an open command list.
+  void SetExpertAvailableMask(const std::vector<uint32_t>& present_ids);
+
+  // Fixture honesty: how many routed experts actually existed in this layer package.
+  uint64_t experts_requested = 0;
+  uint64_t experts_kept = 0;
+
+  void EmitGemv(const std::string& w_name, D3D12_GPU_VIRTUAL_ADDRESS x_va,
+                D3D12_GPU_VIRTUAL_ADDRESS y_va);
+  void EmitHcPre(const std::string& pfx, const GpuBuffer& hyper_buf);
+  void EmitHcCombine(const GpuBuffer& hyper_buf, const GpuBuffer& sub_buf);
+
+  // --- Composable phase API (M3.1) ---------------------------------------- //
+  void UploadHyper(const std::vector<float>& hyper_in);
+  void EmitDenseAndRouter(uint32_t pos);   // attn HC + GDN/QSA + MLP HC + router + router copy
+  RoutingInfo ReadRouting();               // map b_rb_small after the dense list completed
+  void BeginExpertPass(const RoutingInfo& r);  // CPU batch + weight upload: call BEFORE BeginList
+  void EmitExpertPass();                   // shared expert + GPU hot experts into the open list
+  void WaitExperts();                      // join the CPU AVX2 batch
+  void EmitResidualCombine(bool with_readback);  // combine + residual (+ hyper copy for readback)
+  std::vector<float> ReadHyper();          // map the hyper copy written by EmitResidualCombine
+
+  // --- Legacy single-call step (M2 equivalence suites) --------------------- //
+  std::vector<float> StepSplitPlane(const std::vector<float>& hyper_in, uint32_t pos);
+
+ private:
+  bool allow_expert_subset_ = false;
+  GpuBuffer b_expert_mask;
+  bool mask_on_ = false;
+  uint32_t last_gpu_k_ = 0;
+  bool last_has_cpu_ = false;
+  std::vector<uint32_t> last_gpu_exps_;
+  // The AVX2 workers read these asynchronously, so they must outlive BeginExpertPass.
+  std::vector<CpuExpertJob> last_cpu_jobs_;
+  std::vector<float> last_mixed_;
+};
+
+}  // namespace tmade

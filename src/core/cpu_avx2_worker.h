@@ -41,6 +41,7 @@ class CpuAvx2Worker {
   void WorkerLoop(uint32_t tid);
 
   std::vector<std::thread> threads_;
+  uint32_t num_workers_ = 0;
   std::mutex mtx_;
   std::condition_variable cv_work_;
   std::condition_variable cv_done_;

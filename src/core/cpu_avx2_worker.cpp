@@ -226,6 +226,10 @@ CpuAvx2Worker::CpuAvx2Worker(uint32_t num_threads) {
     uint32_t hw = std::thread::hardware_concurrency();
     n = (hw > 2u) ? std::clamp<uint32_t>(hw - 2u, 6u, 10u) : 6u;
   }
+  // num_workers_ must be fixed before any thread starts: reading threads_.size()
+  // from inside a starting worker raced with the vector growing (UB) and could
+  // leave the phase barrier waiting for a count that never arrives.
+  num_workers_ = n;
   for (uint32_t i = 0; i < n; ++i) {
     threads_.emplace_back(&CpuAvx2Worker::WorkerLoop, this, i);
   }
@@ -275,19 +279,18 @@ void CpuAvx2Worker::WaitBatch() {
 void CpuAvx2Worker::WorkerLoop(uint32_t /*tid*/) {
   constexpr uint32_t kTile = 32u;
   uint64_t seen_gen = 0;
-  const uint32_t num_workers = static_cast<uint32_t>(threads_.size());
+  const uint32_t num_workers = num_workers_;
 
   while (true) {
+    // Wait for a new generation under the mutex. The old spin-then-wait path could
+    // fall through with cur_gen == seen_gen and re-run the same batch, which broke
+    // the phase-1 barrier (p1_workers_done_ past num_workers) and hung the pool.
     uint64_t cur_gen = 0;
-    for (int spin = 0; spin < 4000; ++spin) {
-      if (stop_.load(std::memory_order_relaxed)) return;
-      cur_gen = work_gen_.load(std::memory_order_acquire);
-      if (cur_gen != seen_gen) break;
-      _mm_pause();
-    }
-    if (cur_gen == seen_gen) {
+    {
       std::unique_lock<std::mutex> lk(mtx_);
-      cv_work_.wait(lk, [&] { return stop_.load(std::memory_order_relaxed) || batch_gen_ != seen_gen; });
+      cv_work_.wait(lk, [&] {
+        return stop_.load(std::memory_order_relaxed) || batch_gen_ != seen_gen;
+      });
       if (stop_.load(std::memory_order_relaxed)) return;
       cur_gen = batch_gen_;
     }

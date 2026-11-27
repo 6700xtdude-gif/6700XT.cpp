@@ -1,0 +1,20 @@
+{
+  "tool": "Taylormade n22_m13_gemv",
+  "timestamp_local": "2026-11-27T12:57:37",
+  "verification_max_abs_err": 0,
+  "verification_pass": true,
+  "gemv_shapes": [
+    {"shape": "Qwen38_Expert_GateUp_1280x2560", "N": 1280, "K": 2560, "size_mib": 1.77, "hot_mall_gbps": 370.82, "cold_gddr6_gbps": 223.86, "pct_of_384_peak": 58.3, "cold_us": 8.3},
+    {"shape": "Qwen38_Expert_10xFused_12800x2560", "N": 12800, "K": 2560, "size_mib": 17.64, "hot_mall_gbps": 501.18, "cold_gddr6_gbps": 319.97, "pct_of_384_peak": 83.3, "cold_us": 57.8},
+    {"shape": "Qwen38_Dense_Proj_4096x2560", "N": 4096, "K": 2560, "size_mib": 5.65, "hot_mall_gbps": 404.35, "cold_gddr6_gbps": 261.23, "pct_of_384_peak": 68.0, "cold_us": 22.7},
+    {"shape": "Qwen7B_MLP_GateUp_22016x4096", "N": 22016, "K": 4096, "size_mib": 48.47, "hot_mall_gbps": 563.12, "cold_gddr6_gbps": 283.04, "pct_of_384_peak": 73.7, "cold_us": 179.6},
+    {"shape": "Qwen14B_MLP_GateUp_27648x5120", "N": 27648, "K": 5120, "size_mib": 76.06, "hot_mall_gbps": 561.09, "cold_gddr6_gbps": 330.78, "pct_of_384_peak": 86.1, "cold_us": 241.1}
+  ],
+  "wddm_48_layer_dispatch_ms": {
+    "pattern_A_48x_exec_and_wait_ms": 3.5112,
+    "pattern_B_48x_exec_1x_wait_ms": 1.4142,
+    "pattern_C_1x_batched_cmdlist_ms": 0.22,
+    "pattern_C_gpu_active_ms": 0.07564,
+    "pattern_C_wddm_overhead_ms": 0.14436
+  }
+}
