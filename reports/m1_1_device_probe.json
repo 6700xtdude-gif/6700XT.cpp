@@ -1,0 +1,163 @@
+{
+  "tool": "Taylormade n22_probe M1.1",
+  "timestamp_local": "2026-11-26T22:01:26",
+  "target": "VEN 0x1002 / DEV 0x73DF (RX 6700 XT, Navi 22)",
+  "adapters": [{
+      "index": 0,
+      "description": "Microsoft Basic Render Driver",
+      "vendor_id": "0x1414",
+      "device_id": "0x008C",
+      "subsys_id": "0x00000000",
+      "revision": "0x00",
+      "dedicated_vram_mib": 0.000,
+      "dedicated_sysmem_mib": 0.000,
+      "shared_sysmem_mib": 49052.566,
+      "software": true,
+      "selected": false
+    }, {
+      "index": 1,
+      "description": "AMD Radeon RX 6700 XT",
+      "vendor_id": "0x1002",
+      "device_id": "0x73DF",
+      "subsys_id": "0x2310148C",
+      "revision": "0xC5",
+      "dedicated_vram_mib": 12242.223,
+      "dedicated_sysmem_mib": 0.000,
+      "shared_sysmem_mib": 49052.566,
+      "software": false,
+      "selected": true
+    }, {
+      "index": 2,
+      "description": "Microsoft Basic Render Driver",
+      "vendor_id": "0x1414",
+      "device_id": "0x008C",
+      "subsys_id": "0x00000000",
+      "revision": "0x00",
+      "dedicated_vram_mib": 0.000,
+      "dedicated_sysmem_mib": 0.000,
+      "shared_sysmem_mib": 49052.566,
+      "software": false,
+      "selected": false
+    }, {
+      "index": 3,
+      "description": "Microsoft Basic Render Driver",
+      "vendor_id": "0x1414",
+      "device_id": "0x008C",
+      "subsys_id": "0x00000000",
+      "revision": "0x00",
+      "dedicated_vram_mib": 0.000,
+      "dedicated_sysmem_mib": 0.000,
+      "shared_sysmem_mib": 49052.566,
+      "software": false,
+      "selected": false
+    }],
+  "locked_adapter_index": 1,
+  "locked_adapter_was_index_0": false,
+  "capabilities": {
+    "max_feature_level": "12_2",
+    "highest_shader_model": "6.8",
+    "wave_ops": true,
+    "wave_lane_count_min": 32,
+    "wave_lane_count_max": 64,
+    "total_lane_count": 2560,
+    "native_16bit_shader_ops": true,
+    "int64_shader_ops": true,
+    "resource_binding_tier": 3,
+    "resource_heap_tier": 2,
+    "uma": false,
+    "cache_coherent_uma": false,
+    "max_gpu_va_bits_per_resource": 47,
+    "max_gpu_va_bits_per_process": 48,
+    "atomic_int64_on_typed_resource": true,
+    "enhanced_barriers": true,
+    "gpu_upload_heap_rebar": true,
+    "compute_queue_timestamp_hz": 100000000
+  },
+  "wave_dispatch": {
+    "wavesize32_forced": {
+      "hr": "0x00000000",
+      "stage": "ok",
+      "threads": 256,
+      "wave_lane_count_hist": {"32": 256},
+      "wave_active_lanes_hist": {"32": 256},
+      "lane_index_consistent": true
+    },
+    "driver_default": {
+      "hr": "0x00000000",
+      "stage": "ok",
+      "threads": 256,
+      "wave_lane_count_hist": {"32": 256},
+      "wave_active_lanes_hist": {"32": 256},
+      "lane_index_consistent": true
+    }
+  },
+  "residency": {
+    "local_baseline": {
+      "hr": "0x00000000",
+      "budget_mib": 11474.219,
+      "current_usage_mib": 0.953,
+      "available_for_reservation_mib": 5865.109,
+      "current_reservation_mib": 0.000
+    },
+    "nonlocal_baseline": {
+      "hr": "0x00000000",
+      "budget_mib": 48284.566,
+      "current_usage_mib": 0.320,
+      "available_for_reservation_mib": 24270.283,
+      "current_reservation_mib": 0.000
+    },
+    "reservation_requested_mib": 5865.109,
+    "reservation_hr": "0x00000000",
+    "local_after_reservation": {
+      "hr": "0x00000000",
+      "budget_mib": 11474.219,
+      "current_usage_mib": 0.953,
+      "available_for_reservation_mib": 5865.109,
+      "current_reservation_mib": 5865.109
+    },
+    "block_alloc_hr": "0x00000000",
+    "block_alloc_ms": 105.021,
+    "block_size_mib": 1024.000,
+    "local_after_1gib_alloc": {
+      "hr": "0x00000000",
+      "budget_mib": 11474.219,
+      "current_usage_mib": 1024.953,
+      "available_for_reservation_mib": 5865.109,
+      "current_reservation_mib": 5865.109
+    },
+    "evict_hr": "0x00000000",
+    "evict_ms": 0.014,
+    "local_after_evict": {
+      "hr": "0x00000000",
+      "budget_mib": 11474.219,
+      "current_usage_mib": 0.953,
+      "available_for_reservation_mib": 5865.109,
+      "current_reservation_mib": 5865.109
+    },
+    "make_resident_hr": "0x00000000",
+    "make_resident_ms": 0.012,
+    "local_after_make_resident": {
+      "hr": "0x00000000",
+      "budget_mib": 11474.219,
+      "current_usage_mib": 1024.953,
+      "available_for_reservation_mib": 5865.109,
+      "current_reservation_mib": 5865.109
+    },
+    "local_after_release": {
+      "hr": "0x00000000",
+      "budget_mib": 11474.219,
+      "current_usage_mib": 0.953,
+      "available_for_reservation_mib": 5865.109,
+      "current_reservation_mib": 5865.109
+    }
+  },
+  "gates": {
+    "G1_adapter_locked_by_id": true,
+    "G2_feature_level_ge_12_0": true,
+    "G3_shader_model_ge_6_6": true,
+    "G4_wave_range_includes_32": true,
+    "G5_wavesize32_dispatch_all_32": true,
+    "G6_local_reservation_accepted": true
+  },
+  "all_gates_pass": true
+}
