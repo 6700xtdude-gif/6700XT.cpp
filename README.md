@@ -286,13 +286,18 @@ uv run --no-project python .\scripts\fetch_tokenizer.py
 | Model weights | **missing** — M4 (~360 GB); server runs a `StubModel` through the `IModel` seam |
 
 ```powershell
-.\build\n22_serve.exe 8199
+.\build\n22_serve.exe 8199            # stub model (plumbing only)
+.\build\n22_serve.exe 8199 --graph    # real graph behind the API
 ```
 
 Verified (`observed`): `/health` returns `status=ok`, `/v1/models` lists the model, a non-stream call
 returns generated text with `prompt_tokens`/`completion_tokens`, and a streaming call returns HTTP 200
-with 12 SSE `data:` frames plus `[DONE]`. The stub's output starts mid-phrase because its pattern index
-is driven by total history length — cosmetic, and it disappears once a real model sits behind the seam.
+with 12 SSE `data:` frames plus `[DONE]`. With `--graph`, `/health` reports
+`model=taylormade-synthetic-graph` and the same two calls run the full
+`tokenize -> embed -> GDN+QSA -> norm -> lm_head -> sample` chain before streaming. The stub's output
+starts mid-phrase because its pattern index is driven by total history length — cosmetic, and absent in
+graph mode.
+
 
 
 The port reproduces the Qwen `Split` regex for ASCII, including its backtracking behaviour on

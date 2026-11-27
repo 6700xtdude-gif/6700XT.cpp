@@ -200,16 +200,25 @@ target_compile_options(n22_tok_test PRIVATE /W4 /permissive- /utf-8 /EHsc)
 # Gate 2 - OpenAI-compatible server (stub model until M4 weights exist)
 add_executable(n22_serve
   src/serve/n22_serve.cpp
+  src/serve/graph_model.cpp
   src/core/tokenizer.cpp
-  src/core/sampler.cpp)
-target_include_directories(n22_serve PRIVATE ${CMAKE_SOURCE_DIR}/src)
+  src/core/sampler.cpp
+  src/core/layer_runtime.cpp
+  src/core/model_spec.cpp
+  src/core/dx12_context.cpp
+  src/core/cpu_avx2_worker.cpp
+  src/pack/n22_pack.cpp
+  ${SH_M2_F32} ${SH_M2_Q8} ${SH_M2_Q4} ${SH_M2_Q3} ${SH_M2_SWIGLU}
+  ${SH_M2_NORMS} ${SH_M2_HC} ${SH_M2_GDN} ${SH_M2_QSA} ${SH_M2_MOE} ${SH_M3_Q4M4})
+tm_dx12_target(n22_serve)
 target_compile_definitions(n22_serve PRIVATE NOMINMAX)
-target_compile_options(n22_serve PRIVATE /W4 /permissive- /utf-8 /EHsc)
-target_link_libraries(n22_serve PRIVATE ws2_32)
+target_compile_options(n22_serve PRIVATE /arch:AVX2)
+target_link_libraries(n22_serve PRIVATE bcrypt ws2_32)
 
 # M3.10 - synthetic graph orchestration canary (embed -> layers -> lm_head -> sample)
 add_executable(n22_graph_canary
   src/bench/m3_10_graph.cpp
+  src/serve/graph_model.cpp
   src/core/layer_runtime.cpp
   src/core/model_spec.cpp
   src/core/dx12_context.cpp

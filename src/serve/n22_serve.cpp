@@ -13,6 +13,7 @@
 
 #include "core/sampler.h"
 #include "core/tokenizer.h"
+#include "serve/graph_model.h"
 #include "serve/model.h"
 
 #include <winsock2.h>
@@ -186,9 +187,12 @@ void SendHeaders(SOCKET s, const char* status, const char* ctype) {
 int main(int argc, char** argv) {
   int port = 8199;
   int max_tokens_cap = 256;
+  bool use_graph = false;
   for (int i = 1; i < argc; ++i) {
     if (std::strcmp(argv[i], "--max-tokens") == 0 && i + 1 < argc) {
       max_tokens_cap = std::atoi(argv[++i]);
+    } else if (std::strcmp(argv[i], "--graph") == 0) {
+      use_graph = true;
     } else {
       port = std::atoi(argv[i]);
     }
@@ -208,8 +212,22 @@ int main(int argc, char** argv) {
     fprintf(stderr, "stub pattern tokenised to nothing\n");
     return 1;
   }
-  auto model = std::make_unique<tmade::StubModel>(pattern, tok.vocab_size(), 248044u,
-                                                  "taylormade-stub-plumbing");
+  std::unique_ptr<tmade::GraphModel> graph_model;
+  std::unique_ptr<tmade::StubModel> stub_model;
+  tmade::IModel* model = nullptr;
+  if (use_graph) {
+    graph_model = std::make_unique<tmade::GraphModel>();
+    tmade::GraphModel::Config gc;
+    if (!graph_model->Init(gc, err)) {
+      fprintf(stderr, "graph model init failed: %s\n", err.c_str());
+      return 1;
+    }
+    model = graph_model.get();
+  } else {
+    stub_model = std::make_unique<tmade::StubModel>(pattern, tok.vocab_size(), 248044u,
+                                                    "taylormade-stub-plumbing");
+    model = stub_model.get();
+  }
   Sampler sampler;
   sampler.Seed(6700);
 
