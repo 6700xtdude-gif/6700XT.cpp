@@ -1,0 +1,21 @@
+{
+  "shard": "model-00082-of-00131.safetensors",
+  "shard_bytes": 1935433136,
+  "header_bytes": 4584,
+  "tensors_in_shard": 33,
+  "payload_bytes": 1935428544,
+  "layer": 3,
+  "oracle": "layer3_qsa.bin",
+  "compared": 18,
+  "mismatched": 0,
+  "layer_tensors_covered": 18,
+  "uncovered": 0,
+  "stacked_expert_skipped": 1,
+  "absent_stacked_oracle": 82,
+  "absent_other_shard": 4,
+  "bytes_compared": 128559616,
+  "worst_abs_diff": 0.000000e+00,
+  "negative_controls_passed": 2,
+  "negative_controls_total": 2,
+  "pass": true
+}

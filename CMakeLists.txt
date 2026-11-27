@@ -231,3 +231,11 @@ add_executable(n22_graph_canary
 tm_dx12_target(n22_graph_canary)
 target_compile_options(n22_graph_canary PRIVATE /arch:AVX2)
 target_link_libraries(n22_graph_canary PRIVATE bcrypt)
+
+# M4 - safetensors reader verification (oracle: M2 TMFX real-weight fixture)
+add_executable(n22_st_test
+  src/bench/st_reader_test.cpp
+  src/io/safetensors.cpp
+  src/pack/n22_pack.cpp)
+tm_dx12_target(n22_st_test)
+target_link_libraries(n22_st_test PRIVATE bcrypt)

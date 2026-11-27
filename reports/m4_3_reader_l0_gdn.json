@@ -1,0 +1,21 @@
+{
+  "shard": "model-00001-of-00131.safetensors",
+  "shard_bytes": 1040155944,
+  "header_bytes": 39296,
+  "tensors_in_shard": 349,
+  "payload_bytes": 1040116640,
+  "layer": 0,
+  "oracle": "layer0_gdn.bin",
+  "compared": 13,
+  "mismatched": 0,
+  "layer_tensors_covered": 13,
+  "uncovered": 0,
+  "stacked_expert_skipped": 0,
+  "absent_stacked_oracle": 132,
+  "absent_other_shard": 9,
+  "bytes_compared": 129126848,
+  "worst_abs_diff": 0.000000e+00,
+  "negative_controls_passed": 2,
+  "negative_controls_total": 2,
+  "pass": true
+}

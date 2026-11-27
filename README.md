@@ -361,3 +361,80 @@ thread starts instead of reading `threads_.size()` while that vector is still gr
   uploads) between `BeginList()` and `Submit*()`.
 - The AVX2 workers read `CpuExpertJob` and input buffers asynchronously, so those buffers must outlive
   the call that starts the batch.
+
+---
+
+## Milestone 4 — Real model map and safetensors reader (`Observed` 2026-11-27)
+
+Preflight only. No store build yet, and no benchmark numbers — the point of this stage is to replace
+assumptions about the checkpoint with measurements.
+
+### The whole model mapped from 223 KB of headers
+
+`safetensors` puts a JSON header at the front of every shard, so the full tensor map is available
+without touching a single weight byte. Fetching **only the headers** of all 131 shards by HTTP range
+request cost `223.4 KB` and yielded all `1,658` tensors:
+
+| Bucket | Tensors | GB | % |
+|---|---:|---:|---:|
+| `mlp.experts` — 512 stacked per layer | 96 | **241.59** | 67.1 |
+| PLE n-gram table (128 shards of `[2500012, 160]`) | 137 | **102.47** | 28.5 |
+| `mtp` head | 31 | 5.21 | 1.4 |
+| GDN `linear_attn` | 324 | 4.17 | 1.2 |
+| `embed_tokens` + `lm_head` (untied) | 2 | 2.54 | 0.7 |
+| hyper-connections (4-stream, lowrank 320) | 384 | 1.27 | 0.4 |
+| QSA + sparse indexer | 108 | 1.24 | 0.3 |
+| vision tower (all of it in shard 1) | 333 | 0.90 | 0.2 |
+| shared expert + router | 192 | 0.60 | 0.2 |
+| **total** | **1658** | **360.00** | |
+
+Layer pattern is a strict 3:1 hybrid, `GGGAGGGAGGGAG…` over 48 layers — **36 GDN + 12 QSA**, matching
+`full_attention_interval: 4`. Per routed expert: `4.915 M` params, `9.8304 MB` BF16, `2.7648 MB` at
+`Q4_G32`.
+
+**Consequence for the tier plan:** `24,576` experts at `Q4_G32` is `67.95 GB` against `~45.6 GB` of
+usable DDR4, so coverage is `75.3%`, not 100%. At the spec's own hit rates and bandwidths the expert
+phase alone is `100.6 ms/token` → `9.9 tok/s` ceiling, under the `D2 = 12.0` bar. `Q3_G32` for the cold
+tail is what closes it. Full arithmetic in `reports/M4_PREFLIGHT_2026-11-27.md`.
+
+### Safetensors reader, verified against the M2 oracle
+
+`src/io/safetensors.{h,cpp}` parses the header only (8-byte length + JSON), validates dtype/shape/offset
+consistency, and reads individual tensors on demand with a seek. BF16/F16/F32/F64 convert to f32;
+`ReadRaw` hands the packer untouched bytes. No external JSON dependency.
+
+Correctness is pinned to the M2 TMFX fixture, which already holds verified real BF16 weights:
+
+```powershell
+# layer 0 GDN + hyper-connection, from the official shard
+.\build\n22_st_test.exe "D:\taylormade_m4\raw\model-00001-of-00131.safetensors" `
+    "test_data\qwen38_m2\layer0_gdn.bin" 0 "reports\m4_3_reader_l0_gdn.json"
+
+# layer 3 QSA + sparse indexer, from the official shard
+.\build\n22_st_test.exe "D:\taylormade_m4\raw\model-00082-of-00131.safetensors" `
+    "test_data\qwen38_m2\layer3_qsa.bin" 3 "reports\m4_3_reader_l3_qsa.json"
+```
+
+| Layer | Tensors compared | Bytes | Worst \|diff\| | Negatives | Result |
+|---|---:|---:|---:|---:|---|
+| 0 — GDN + hyper-connection | 13/13 | 129,126,848 | `0.000e+00` | 2/2 | **PASS** |
+| 3 — QSA + indexer + hyper-connection | 18/18 | 128,559,616 | `0.000e+00` | 2/2 | **PASS** |
+
+Both shards were hash-verified against their LFS oids (`3a092d3a…`, `0fe8d836…`). The test also enforces
+**coverage**: every non-stacked tensor of that layer present in the shard must have been compared, so a
+name-mapping bug cannot masquerade as "nothing to do". Stacked 3-D expert tensors are skipped by design
+because the packer slices them by byte offset. Negative controls reject random bytes and a truncated
+header — a reader that silently accepts anything cannot pass.
+
+Both downloaded shards are representative rather than arbitrary: shard 1 is `86%` vision tower (skippable
+for text), and shard 82 carries layer 3's attention plus one stacked expert tensor.
+
+### Still blocking the store build
+
+1. **PLE is unimplemented.** `ple_layer_ids` is parsed in `model_spec.cpp` and never used; `ngram` appears
+   nowhere in `src/` or `shaders/`. It decides the layout of 102 GB, so packing first means packing twice.
+2. **No safetensors → `.n22` packer.**
+3. **`mtp` head not wired into the graph** (`5.21 GB`, deferrable).
+
+Runtime cost of PLE is negligible once built: 8 n-gram row lookups × 2560 dims × 2 B ≈ `40 KB/token`.
+
