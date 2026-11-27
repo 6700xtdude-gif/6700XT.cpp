@@ -1,5 +1,7 @@
 #include "core/dx12_context.h"
 
+#include <immintrin.h>
+
 #include <algorithm>
 #include <cstring>
 
@@ -13,6 +15,7 @@
 #include "m2_gdn_decode.h"
 #include "m2_qsa_attn.h"
 #include "m2_moe_router.h"
+#include "m3_gemm_q4_m4.h"
 
 using Microsoft::WRL::ComPtr;
 
@@ -146,7 +149,8 @@ bool Dx12Context::Init(uint64_t reserve_bytes_cap, std::string& err) {
       !make_pso(g_m2_hc_residual, sizeof g_m2_hc_residual, pso_hc) ||
       !make_pso(g_m2_gdn_decode, sizeof g_m2_gdn_decode, pso_gdn) ||
       !make_pso(g_m2_qsa_attn, sizeof g_m2_qsa_attn, pso_qsa) ||
-      !make_pso(g_m2_moe_router, sizeof g_m2_moe_router, pso_moe)) {
+      !make_pso(g_m2_moe_router, sizeof g_m2_moe_router, pso_moe) ||
+      !make_pso(g_m3_gemm_q4_m4, sizeof g_m3_gemm_q4_m4, pso_gemm_q4_m4)) {
     err = "Compute PSO creation failed";
     return false;
   }
@@ -257,6 +261,14 @@ void Dx12Context::WaitIdle() {
     fence->SetEventOnCompletion(fence_val, ev);
     WaitForSingleObject(ev, 30000);
   }
+}
+
+void Dx12Context::WaitIdleSpin() {
+  for (uint32_t i = 0; i < 200000u; ++i) {
+    if (fence->GetCompletedValue() >= fence_val) return;
+    _mm_pause();
+  }
+  WaitIdle();
 }
 
 void Dx12Context::SubmitAndWait() {

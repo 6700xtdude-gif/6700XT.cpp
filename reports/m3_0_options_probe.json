@@ -1,0 +1,24 @@
+{
+  "tool": "Taylormade n22_m3_opt_probe",
+  "timestamp_local": "2026-11-27T01:53:31",
+  "shootout_a_sync_and_lookahead": {
+    "gpu_alone_ms": 0.4226,
+    "gpu_alone_48l_tok_s": 49.298,
+    "s1_event_3sub_ms": 1.9992,
+    "s1_48l_tok_s": 10.4208,
+    "s2_spin_2sub_ms": 2.0221,
+    "s2_48l_tok_s": 10.3028,
+    "s3_lookahead_1sub_ms": 0.6418,
+    "s3_48l_tok_s": 32.4608
+  },
+  "m4_q4_gemm_exact_pass": true,
+  "m4_q4_gemm_max_abs_err": 4.42978e-06,
+  "shootout_b_mall_and_m4_sweep": [
+    {"target_mib": 32, "exact_mib": 32.0625, "b1_warm_ms": 0.13165, "b1_warm_gb_s": 255.374, "b2_cold_ms": 0.2894, "b2_cold_gb_s": 116.171, "b3_m4_ms": 0.4407, "b3_eff_tok_speedup": 2.62673},
+    {"target_mib": 64, "exact_mib": 64.125, "b1_warm_ms": 0.16785, "b1_warm_gb_s": 400.595, "b2_cold_ms": 0.5167, "b2_cold_gb_s": 130.133, "b3_m4_ms": 0.7381, "b3_eff_tok_speedup": 2.80016},
+    {"target_mib": 88, "exact_mib": 88.3125, "b1_warm_ms": 0.226225, "b1_warm_gb_s": 409.337, "b2_cold_ms": 0.6606, "b2_cold_gb_s": 140.179, "b3_m4_ms": 0.9199, "b3_eff_tok_speedup": 2.87249},
+    {"target_mib": 112, "exact_mib": 112.5, "b1_warm_ms": 0.58365, "b1_warm_gb_s": 202.116, "b2_cold_ms": 0.7901, "b2_cold_gb_s": 149.304, "b3_m4_ms": 1.0733, "b3_eff_tok_speedup": 2.94456},
+    {"target_mib": 160, "exact_mib": 160.312, "b1_warm_ms": 0.9738, "b1_warm_gb_s": 172.623, "b2_cold_ms": 1.024, "b2_cold_gb_s": 164.16, "b3_m4_ms": 1.3403, "b3_eff_tok_speedup": 3.05603},
+    {"target_mib": 320, "exact_mib": 320.062, "b1_warm_ms": 1.4657, "b1_warm_gb_s": 228.976, "b2_cold_ms": 1.5326, "b2_cold_gb_s": 218.981, "b3_m4_ms": 2.1938, "b3_eff_tok_speedup": 2.79442}
+  ]
+}

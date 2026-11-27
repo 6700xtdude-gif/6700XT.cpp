@@ -46,6 +46,7 @@ struct Dx12Context {
   Microsoft::WRL::ComPtr<ID3D12PipelineState> pso_gdn;
   Microsoft::WRL::ComPtr<ID3D12PipelineState> pso_qsa;
   Microsoft::WRL::ComPtr<ID3D12PipelineState> pso_moe;
+  Microsoft::WRL::ComPtr<ID3D12PipelineState> pso_gemm_q4_m4;
 
   ~Dx12Context();
   bool Init(uint64_t reserve_bytes_cap, std::string& err);
@@ -64,6 +65,7 @@ struct Dx12Context {
   void Transition(const GpuBuffer& b, D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after);
   void SubmitAsync();
   void WaitIdle();
+  void WaitIdleSpin();
   void SubmitAndWait();
   void QueryVram(double& dedicated_usage_mib, double& shared_usage_mib) const;
 };
