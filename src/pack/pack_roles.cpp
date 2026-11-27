@@ -33,7 +33,9 @@ TensorRole ClassifyTensorRole(const std::string& n) {
   // Norm weights, and the GDN conv / decay / beta parameters.
   if (Has(n, "hc_norm.weight")) return TensorRole::Norm;
   if (Has(n, "norm.weight") || Has(n, "q_norm.weight") || Has(n, "k_norm.weight") ||
-      Has(n, "layernorm.weight")) {
+      Has(n, "layernorm.weight") || Has(n, "norm_conv.weight") || Has(n, "norm_key.weight") ||
+      Has(n, "norm_query.weight") || Has(n, "pre_fc_norm_embedding.weight") ||
+      Has(n, "pre_fc_norm_hidden.weight")) {
     return TensorRole::Norm;
   }
   if (Has(n, "A_log") || Has(n, "dt_bias") || Has(n, "conv1d.weight")) return TensorRole::Norm;

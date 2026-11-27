@@ -422,6 +422,28 @@ bool SafetensorsFile::ReadTensorF32(const StTensor& t, std::vector<float>& out, 
   return ConvertToF32(t.dtype, raw.data(), raw.size(), out, err);
 }
 
+bool SafetensorsFile::ReadI64(const std::string& name, std::vector<int64_t>& out, std::string& err) const {
+  const StTensor* t = Find(name);
+  if (!t) { err = "tensor not found: " + name; return false; }
+  return ReadTensorI64(*t, out, err);
+}
+
+bool SafetensorsFile::ReadTensorI64(const StTensor& t, std::vector<int64_t>& out, std::string& err) const {
+  if (t.dtype != StDtype::I64) {
+    err = std::string("ReadTensorI64: expected I64 for ") + t.name + ", got " + DtypeName(t.dtype);
+    return false;
+  }
+  std::vector<uint8_t> raw;
+  if (!ReadRaw(t, raw, err)) return false;
+  if (raw.size() != static_cast<size_t>(t.numel) * sizeof(int64_t)) {
+    err = "ReadTensorI64: byte length mismatch for " + t.name;
+    return false;
+  }
+  out.resize(static_cast<size_t>(t.numel));
+  if (!out.empty()) std::memcpy(out.data(), raw.data(), raw.size());
+  return true;
+}
+
 bool SafetensorsFile::ReadRawRange(const StTensor& t, uint64_t byte_offset, uint64_t byte_count,
                                    std::vector<uint8_t>& out, std::string& err) const {
   if (byte_offset > t.nbytes || byte_count > t.nbytes - byte_offset) {
@@ -472,9 +494,8 @@ bool SafetensorsFile::ConvertToF32(StDtype dtype, const uint8_t* raw, size_t raw
       break;
     }
     case StDtype::I64: {
-      const int64_t* s = reinterpret_cast<const int64_t*>(p);
-      for (size_t i = 0; i < out.size(); ++i) out[i] = static_cast<float>(s[i]);
-      break;
+      err = "ConvertToF32 refuses I64 (lossy); use ReadTensorI64";
+      return false;
     }
     case StDtype::I32: {
       const int32_t* s = reinterpret_cast<const int32_t*>(p);

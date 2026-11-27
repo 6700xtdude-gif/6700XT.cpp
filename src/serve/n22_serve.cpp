@@ -204,14 +204,33 @@ int main(int argc, char** argv) {
   int port = 8199;
   int max_tokens_cap = 256;
   bool use_graph = false;
+  tmade::GraphModel::Config gc;
   for (int i = 1; i < argc; ++i) {
     if (std::strcmp(argv[i], "--max-tokens") == 0 && i + 1 < argc) {
       max_tokens_cap = std::atoi(argv[++i]);
     } else if (std::strcmp(argv[i], "--graph") == 0) {
       use_graph = true;
+    } else if (std::strcmp(argv[i], "--store-dir") == 0 && i + 1 < argc) {
+      gc.store_dir = argv[++i];
+      use_graph = true;
+    } else if (std::strcmp(argv[i], "--stripe-dir") == 0 && i + 1 < argc) {
+      gc.stripe_dir = argv[++i];
+    } else if (std::strcmp(argv[i], "--spec") == 0 && i + 1 < argc) {
+      gc.spec_path = argv[++i];
+    } else if (std::strcmp(argv[i], "--ple") == 0 && i + 1 < argc) {
+      gc.ple_path = argv[++i];
+    } else if (std::strcmp(argv[i], "--max-layers") == 0 && i + 1 < argc) {
+      gc.max_layers = static_cast<uint32_t>(std::atoi(argv[++i]));
+    } else if (std::strcmp(argv[i], "--hot-experts") == 0 && i + 1 < argc) {
+      gc.hot_experts_per_layer = static_cast<uint32_t>(std::atoi(argv[++i]));
+    } else if (std::strcmp(argv[i], "--allow-partial") == 0) {
+      gc.require_complete = false;
     } else {
       port = std::atoi(argv[i]);
     }
+  }
+  if (!gc.store_dir.empty() && gc.name == "taylormade-synthetic-graph") {
+    gc.name = "taylormade-qwen38-flash-next";
   }
 
   Tokenizer tok;
@@ -233,7 +252,6 @@ int main(int argc, char** argv) {
   tmade::IModel* model = nullptr;
   if (use_graph) {
     graph_model = std::make_unique<tmade::GraphModel>();
-    tmade::GraphModel::Config gc;
     if (!graph_model->Init(gc, err)) {
       fprintf(stderr, "graph model init failed: %s\n", err.c_str());
       return 1;

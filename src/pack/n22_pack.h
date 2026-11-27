@@ -41,6 +41,10 @@ struct ScaleSearchOptions {
 QuantizedTensor QuantizeMatrixEx(const std::string& name, const float* data, uint32_t rows,
                                  uint32_t cols, QuantType q, const ScaleSearchOptions& opt);
 
+// Lossless raw 64-bit integer packing (never cast through float).
+QuantizedTensor PackRawI64(const std::string& name, const int64_t* data, uint32_t rows,
+                           uint32_t cols);
+
 std::vector<float> DequantizeMatrix(const QuantizedTensor& qt);
 
 struct PackedTensorInput {
@@ -64,6 +68,6 @@ struct N22LoadedFile {
 };
 
 bool LoadN22File(const std::string& path, N22LoadedFile& out, std::string& err,
-                 uint64_t max_bytes = kN22LoadMaxBytes);
+                 uint64_t max_bytes = kN22LoadMaxBytes, bool require_complete = false);
 
 }  // namespace tmade

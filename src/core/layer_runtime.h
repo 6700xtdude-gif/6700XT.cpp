@@ -67,6 +67,13 @@ bool BuildAndUploadLayer(Dx12Context& dx, const ModelSpec& sp, LayerType ltype,
                          PackedLayerPackage& out, double& max_pack_rms_err, std::string& err,
                          bool force_all_q8 = false);
 
+// Loads an already-packed per-layer .n22 store: keeps all experts in DDR4
+// (`cpu_views`) and uploads ONLY non-PLE, non-expert tensors + `hot_gpu_experts`
+// into `out.vram_weights` (`gpu_views`).
+bool LoadPackedLayerFromN22(Dx12Context& dx, const ModelSpec& sp, const std::string& n22_path,
+                            const std::vector<uint32_t>& hot_gpu_experts, PackedLayerPackage& out,
+                            std::string& err, bool require_complete = true);
+
 struct RoutingInfo {
   std::vector<float> mixed;      // b_mixed readback (layer input to the expert path)
   std::vector<uint32_t> top_idx; // router top-k

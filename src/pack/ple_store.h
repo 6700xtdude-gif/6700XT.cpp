@@ -61,7 +61,16 @@ class PleStoreWriter {
 
 class PleStoreReader {
  public:
+  PleStoreReader() = default;
+  ~PleStoreReader();
+  PleStoreReader(const PleStoreReader&) = delete;
+  PleStoreReader& operator=(const PleStoreReader&) = delete;
+  PleStoreReader(PleStoreReader&& other) noexcept;
+  PleStoreReader& operator=(PleStoreReader&& other) noexcept;
+
   bool Open(const std::string& path, std::string& err);
+  void Close();
+  bool IsOpen() const { return f_ != nullptr; }
   const PleStoreHeader& Header() const { return header_; }
   uint64_t RowBytes() const { return PleRowBytes(header_.dim, header_.dtype); }
 
@@ -74,6 +83,7 @@ class PleStoreReader {
 
  private:
   std::string path_;
+  mutable std::FILE* f_ = nullptr;
   PleStoreHeader header_{};
   uint64_t file_size_ = 0;
 };

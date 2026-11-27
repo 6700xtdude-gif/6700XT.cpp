@@ -59,9 +59,13 @@ class SafetensorsFile {
   const StTensor* Find(const std::string& name) const;
   const std::vector<StTensor>& Tensors() const { return tensors_; }
 
-  // Converts BF16/F16/F32/F64 to f32. Integers are cast.
+  // Converts BF16/F16/F32/F64 to f32. Rejects I64 (lossy).
   bool ReadF32(const std::string& name, std::vector<float>& out, std::string& err) const;
   bool ReadTensorF32(const StTensor& t, std::vector<float>& out, std::string& err) const;
+
+  // Lossless int64 tensor read (used for PLE hash multipliers, vocab sizes, offsets).
+  bool ReadI64(const std::string& name, std::vector<int64_t>& out, std::string& err) const;
+  bool ReadTensorI64(const StTensor& t, std::vector<int64_t>& out, std::string& err) const;
 
   // Raw bytes exactly as stored (no conversion). Used by the packer.
   bool ReadRaw(const StTensor& t, std::vector<uint8_t>& out, std::string& err) const;

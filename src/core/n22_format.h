@@ -60,6 +60,7 @@ inline uint32_t BytesPerGroup32(QuantType q) {
     case QuantType::Q8_G32: return 32u; // 32 * 1B
     case QuantType::Q4_G32: return 16u; // 32 * 0.5B
     case QuantType::Q3_G32: return 12u; // 3 * uint32
+    case QuantType::I64: return 256u;   // 32 * 8B (raw int64 metadata)
   }
   return 0u;
 }
@@ -67,8 +68,9 @@ inline uint32_t BytesPerGroup32(QuantType q) {
 inline void ComputeSoaLayout(uint32_t rows, uint32_t cols, QuantType q,
                              uint64_t& weights_bytes, uint64_t& scales_offset,
                              uint64_t& scales_bytes, uint64_t& total_record_bytes) {
-  if (q == QuantType::F32) {
-    uint64_t raw = static_cast<uint64_t>(rows) * static_cast<uint64_t>(cols) * 4ull;
+  if (q == QuantType::F32 || q == QuantType::I64) {
+    const uint64_t elem_bytes = (q == QuantType::I64) ? 8ull : 4ull;
+    uint64_t raw = static_cast<uint64_t>(rows) * static_cast<uint64_t>(cols) * elem_bytes;
     weights_bytes = AlignUp(raw, kN22SubAlign);
     scales_offset = weights_bytes;
     scales_bytes = 0;

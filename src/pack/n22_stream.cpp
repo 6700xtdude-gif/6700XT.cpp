@@ -16,10 +16,18 @@ bool ReadExact(std::ifstream& ifs, void* dst, size_t n) {
 
 // ---------------------------------------------------------------- writer
 N22StreamWriter::~N22StreamWriter() {
+  // Never finalise an unclosed stream on destruction: an aborted pack must
+  // leave an unreadable zero header, not a plausible-looking partial store.
   if (ofs_.is_open() && !closed_) {
-    std::string ignored;
-    Close(ignored);
+    Abort();
   }
+}
+
+void N22StreamWriter::Abort() {
+  if (ofs_.is_open()) {
+    ofs_.close();
+  }
+  closed_ = true;
 }
 
 bool N22StreamWriter::Open(const std::string& path, const std::string& spec_sha256,
@@ -120,7 +128,7 @@ bool N22StreamWriter::Close(std::string& err) {
 }
 
 // ---------------------------------------------------------------- reader
-bool N22FileReader::Open(const std::string& path, std::string& err) {
+bool N22FileReader::Open(const std::string& path, std::string& err, bool require_complete) {
   path_ = path;
   entries_.clear();
   index_by_name_.clear();
@@ -135,6 +143,10 @@ bool N22FileReader::Open(const std::string& path, std::string& err) {
   if (!ReadExact(ifs, &header_, sizeof(header_))) { err = "cannot read header"; return false; }
   if (header_.magic != kN22Magic || header_.version != kN22Version) {
     err = "bad .n22 magic/version: " + path;
+    return false;
+  }
+  if (require_complete && !IsComplete()) {
+    err = "refusing to open partial .n22 (kN22FlagComplete not set): " + path;
     return false;
   }
   if (header_.toc_offset + header_.toc_bytes > file_size_) { err = "TOC outside file"; return false; }

@@ -359,6 +359,7 @@ int wmain(int argc, wchar_t** argv) {
   auto band_rel = [](QuantType q) {
     switch (q) {
       case QuantType::F32: return 1e-12;
+      case QuantType::I64: return 1e-12;
       case QuantType::Q8_G32: return 0.02;
       case QuantType::Q4_G32: return 0.12;
       case QuantType::Q3_G32: return 0.25;
@@ -368,6 +369,7 @@ int wmain(int argc, wchar_t** argv) {
   auto band_cos = [](QuantType q) {
     switch (q) {
       case QuantType::F32: return 0.999999;
+      case QuantType::I64: return 0.999999;
       case QuantType::Q8_G32: return 0.999;
       case QuantType::Q4_G32: return 0.99;
       case QuantType::Q3_G32: return 0.97;
@@ -380,7 +382,7 @@ int wmain(int argc, wchar_t** argv) {
   std::string worst_name;
   int out_of_band = 0;
   for (const auto& s : res.stats) {
-    if (s.quant == QuantType::F32) {
+    if (s.quant == QuantType::F32 || s.quant == QuantType::I64) {
       ++f32_total;
       if (s.rel_l2 < 1e-12) ++f32_exact;
     } else {

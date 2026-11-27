@@ -27,6 +27,8 @@ struct ShardPackOptions {
   uint32_t expert_begin = 0;
   uint32_t expert_end = 0;
   ExpertQuantChoice expert_choice = ExpertQuantChoice::Hot;
+  // Experts with index >= cold_expert_from use cold_expert_quant (D1 Option B split).
+  uint32_t cold_expert_from = 0xFFFFFFFFu;
 };
 
 struct PackedTensorStat {

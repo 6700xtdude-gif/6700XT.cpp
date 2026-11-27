@@ -91,7 +91,7 @@ bool PleStoreWriter::Close(std::string& err) {
   hdr.rows = rows_;
   hdr.data_offset = AlignUp(sizeof(PleStoreHeader), kN22PageSize);
 
-  if (std::fseek(f_, 0, SEEK_SET) != 0) { err = "seek failed"; return false; }
+  if (_fseeki64(f_, 0, SEEK_SET) != 0) { err = "seek failed"; return false; }
   if (std::fwrite(&hdr, 1, sizeof(hdr), f_) != sizeof(hdr)) { err = "header rewrite failed"; return false; }
   std::fflush(f_);
   std::fclose(f_);
@@ -104,36 +104,73 @@ bool PleStoreWriter::Close(std::string& err) {
 }
 
 // ---------------------------------------------------------------- reader
+PleStoreReader::~PleStoreReader() {
+  Close();
+}
+
+PleStoreReader::PleStoreReader(PleStoreReader&& other) noexcept
+    : path_(std::move(other.path_)),
+      f_(other.f_),
+      header_(other.header_),
+      file_size_(other.file_size_) {
+  other.f_ = nullptr;
+  other.header_ = {};
+  other.file_size_ = 0;
+}
+
+PleStoreReader& PleStoreReader::operator=(PleStoreReader&& other) noexcept {
+  if (this != &other) {
+    Close();
+    path_ = std::move(other.path_);
+    f_ = other.f_;
+    header_ = other.header_;
+    file_size_ = other.file_size_;
+    other.f_ = nullptr;
+    other.header_ = {};
+    other.file_size_ = 0;
+  }
+  return *this;
+}
+
+void PleStoreReader::Close() {
+  if (f_) {
+    std::fclose(f_);
+    f_ = nullptr;
+  }
+}
+
 bool PleStoreReader::Open(const std::string& path, std::string& err) {
+  Close();
   path_ = path;
-  std::FILE* f = nullptr;
-  if (fopen_s(&f, path.c_str(), "rb") != 0 || !f) {
+  if (fopen_s(&f_, path.c_str(), "rb") != 0 || !f_) {
+    f_ = nullptr;
     err = "cannot open " + path;
     return false;
   }
   // 64-bit seek: a 102 GB table is far past the 2 GB a 32-bit long can address.
-  if (_fseeki64(f, 0, SEEK_END) != 0) {
-    std::fclose(f);
+  if (_fseeki64(f_, 0, SEEK_END) != 0) {
+    Close();
     err = "seek to end failed (file too large for the current path?)";
     return false;
   }
-  file_size_ = static_cast<uint64_t>(_ftelli64(f));
-  if (_fseeki64(f, 0, SEEK_SET) != 0) {
-    std::fclose(f);
+  file_size_ = static_cast<uint64_t>(_ftelli64(f_));
+  if (_fseeki64(f_, 0, SEEK_SET) != 0) {
+    Close();
     err = "seek to start failed";
     return false;
   }
-  const bool read_ok = std::fread(&header_, 1, sizeof(header_), f) == sizeof(header_);
-  std::fclose(f);
-  if (!read_ok) { err = "truncated header"; return false; }
+  const bool read_ok = std::fread(&header_, 1, sizeof(header_), f_) == sizeof(header_);
+  if (!read_ok) { Close(); err = "truncated header"; return false; }
 
   if (header_.magic != kPleStoreMagic || header_.version != kPleStoreVersion) {
+    Close();
     err = "bad magic/version";
     return false;
   }
-  if (!ValidDtype(header_.dtype) || header_.dim == 0) { err = "bad dtype/dim"; return false; }
+  if (!ValidDtype(header_.dtype) || header_.dim == 0) { Close(); err = "bad dtype/dim"; return false; }
   const uint64_t need = header_.data_offset + header_.rows * PleRowBytes(header_.dim, header_.dtype);
   if (header_.data_offset < sizeof(PleStoreHeader) || need > file_size_) {
+    Close();
     err = "store truncated: header declares more rows than the file holds";
     return false;
   }
@@ -143,21 +180,18 @@ bool PleStoreReader::Open(const std::string& path, std::string& err) {
 bool PleStoreReader::ReadRows(uint64_t first_row, uint64_t n_rows, void* out,
                               std::string& err) const {
   if (n_rows == 0) return true;
+  if (!f_) { err = "PleStoreReader not open"; return false; }
   if (first_row > header_.rows || n_rows > header_.rows - first_row) {
     err = "row range outside the store";
     return false;
   }
-  std::FILE* f = nullptr;
-  if (fopen_s(&f, path_.c_str(), "rb") != 0 || !f) { err = "cannot open " + path_; return false; }
   const uint64_t off = header_.data_offset + first_row * RowBytes();
-  if (_fseeki64(f, static_cast<__int64>(off), SEEK_SET) != 0) {
-    std::fclose(f);
+  if (_fseeki64(f_, static_cast<__int64>(off), SEEK_SET) != 0) {
     err = "seek failed";
     return false;
   }
   const size_t want = static_cast<size_t>(n_rows * RowBytes());
-  const size_t got = std::fread(out, 1, want, f);
-  std::fclose(f);
+  const size_t got = std::fread(out, 1, want, f_);
   if (got != want) { err = "short read"; return false; }
   return true;
 }

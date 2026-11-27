@@ -64,6 +64,21 @@ QuantizedTensor QuantizeMatrix(const std::string& name, const float* data,
   return QuantizeMatrixEx(name, data, rows, cols, q, ScaleSearchOptions{});
 }
 
+QuantizedTensor PackRawI64(const std::string& name, const int64_t* data, uint32_t rows,
+                           uint32_t cols) {
+  QuantizedTensor qt;
+  qt.name = name;
+  qt.rows = rows;
+  qt.cols = cols;
+  qt.quant_type = QuantType::I64;
+  ComputeSoaLayout(rows, cols, QuantType::I64, qt.weights_bytes, qt.scales_offset, qt.scales_bytes,
+                   qt.total_record_bytes);
+  qt.payload.assign(static_cast<size_t>(qt.total_record_bytes), 0u);
+  const size_t nbytes = static_cast<size_t>(rows) * static_cast<size_t>(cols) * sizeof(int64_t);
+  if (nbytes > 0) std::memcpy(qt.payload.data(), data, nbytes);
+  return qt;
+}
+
 QuantizedTensor QuantizeMatrixEx(const std::string& name, const float* data, uint32_t rows,
                                  uint32_t cols, QuantType q, const ScaleSearchOptions& opt) {
   QuantizedTensor qt;
@@ -73,6 +88,11 @@ QuantizedTensor QuantizeMatrixEx(const std::string& name, const float* data, uin
   qt.quant_type = q;
   ComputeSoaLayout(rows, cols, q, qt.weights_bytes, qt.scales_offset, qt.scales_bytes, qt.total_record_bytes);
   qt.payload.assign(static_cast<size_t>(qt.total_record_bytes), 0u);
+
+  if (q == QuantType::I64) {
+    // Call PackRawI64 for int64 tensors; never cast through float.
+    return qt;
+  }
 
   if (q == QuantType::F32) {
     std::memcpy(qt.payload.data(), data, static_cast<size_t>(rows) * cols * sizeof(float));
@@ -182,6 +202,7 @@ QuantizedTensor QuantizeMatrixEx(const std::string& name, const float* data, uin
 }
 
 std::vector<float> DequantizeMatrix(const QuantizedTensor& qt) {
+  if (qt.quant_type == QuantType::I64) return {};
   std::vector<float> out(static_cast<size_t>(qt.rows) * qt.cols, 0.0f);
   if (qt.quant_type == QuantType::F32) {
     std::memcpy(out.data(), qt.payload.data(), out.size() * sizeof(float));
@@ -292,7 +313,7 @@ const uint16_t* N22LoadedFile::ScalesPtr(const N22RecordEntry& e) const {
 }
 
 bool LoadN22File(const std::string& path, N22LoadedFile& out, std::string& err,
-                 uint64_t max_bytes) {
+                 uint64_t max_bytes, bool require_complete) {
   std::ifstream ifs(path, std::ios::binary | std::ios::ate);
   if (!ifs) { err = "Failed to open .n22: " + path; return false; }
   size_t sz = static_cast<size_t>(ifs.tellg());
@@ -312,6 +333,11 @@ bool LoadN22File(const std::string& path, N22LoadedFile& out, std::string& err,
   std::memcpy(&out.header, out.blob.data(), sizeof(N22FileHeader));
   if (out.header.magic != kN22Magic || out.header.version != kN22Version) {
     err = "Invalid .n22 magic/version";
+    return false;
+  }
+  if (require_complete && (out.header.reserved0 & kN22FlagComplete) == 0u) {
+    out.blob.clear();
+    err = "refusing to load partial .n22 (kN22FlagComplete not set): " + path;
     return false;
   }
   out.entries.resize(out.header.num_records);

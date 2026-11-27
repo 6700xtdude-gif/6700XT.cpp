@@ -57,7 +57,8 @@ int wmain(int argc, wchar_t** argv) {
   if (argc < 6) {
     std::printf(
         "usage: n22_pack_layer <model_spec.json> <layer_index> <shards_dir> <headers_dir>\n"
-        "                      <out.n22> [--complete] [--experts A-B] [--delete-shards]\n"
+        "                      <out.n22> [--complete] [--experts A-B] [--expert-quant hot|cold]\n"
+        "                      [--cold-after N] [--toc-slots N] [--delete-shards]\n"
         "                      [--allow-missing] [--json report.json]\n");
     return 2;
   }
@@ -70,6 +71,7 @@ int wmain(int argc, wchar_t** argv) {
   ShardPackOptions opts;
   opts.layer_prefix = "model.language_model.layers." + std::to_string(layer) + ".";
   bool mark_complete = false, delete_shards = false, allow_missing = false;
+  uint64_t toc_slots = 4096ull;
   std::string json_path;
   for (int i = 6; i < argc; ++i) {
     const std::string a = Narrow(argv[i]);
@@ -85,6 +87,15 @@ int wmain(int argc, wchar_t** argv) {
       if (dash == std::string::npos) { std::printf("[layer] FAIL: --experts wants A-B\n"); return 2; }
       opts.expert_begin = static_cast<uint32_t>(std::stoul(r.substr(0, dash)));
       opts.expert_end = static_cast<uint32_t>(std::stoul(r.substr(dash + 1)));
+    } else if (a == "--expert-quant" && i + 1 < argc) {
+      const std::string v = Narrow(argv[++i]);
+      if (v == "hot") opts.expert_choice = ExpertQuantChoice::Hot;
+      else if (v == "cold") opts.expert_choice = ExpertQuantChoice::Cold;
+      else { std::printf("[layer] FAIL: --expert-quant wants hot|cold\n"); return 2; }
+    } else if (a == "--cold-after" && i + 1 < argc) {
+      opts.cold_expert_from = static_cast<uint32_t>(std::stoul(Narrow(argv[++i])));
+    } else if (a == "--toc-slots" && i + 1 < argc) {
+      toc_slots = std::stoull(Narrow(argv[++i]));
     } else if (a == "--json" && i + 1 < argc) {
       json_path = Narrow(argv[++i]);
     } else {
@@ -124,7 +135,20 @@ int wmain(int argc, wchar_t** argv) {
   for (const auto& [idx, path] : header_files) {
     std::ifstream ifs(path, std::ios::binary);
     std::string text((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
-    if (text.find(needle) != std::string::npos) needed.push_back(idx);
+    size_t pos = 0;
+    bool has_layer_tensor = false;
+    while ((pos = text.find(needle, pos)) != std::string::npos) {
+      const size_t endq = text.find('"', pos + 1);
+      if (endq == std::string::npos) break;
+      const std::string key = text.substr(pos + 1, endq - pos - 1);
+      // Exclude the 102 GB PLE n-gram table (packed into its own .pler row store).
+      if (key.find("ngram_embedding") == std::string::npos) {
+        has_layer_tensor = true;
+        break;
+      }
+      pos = endq + 1;
+    }
+    if (has_layer_tensor) needed.push_back(idx);
   }
 
   std::printf("[layer] layer %u (%s) spans %zu of %u shards\n", layer, opts.layer_prefix.c_str(),
@@ -152,9 +176,10 @@ int wmain(int argc, wchar_t** argv) {
   }
 
   // ---------------------------------------------------------------- pack
+  // Open with flags = 0; kN22FlagComplete is granted only at Close() if every
+  // shard succeeded with zero missing dependencies.
   N22StreamWriter writer;
-  if (!writer.Open(out_path, spec.spec_sha256, kN22DefaultTocReserve, err,
-                   mark_complete ? kN22FlagComplete : 0u)) {
+  if (!writer.Open(out_path, spec.spec_sha256, toc_slots, err, 0u)) {
     std::printf("[layer] FAIL: %s\n", err.c_str());
     return 1;
   }
@@ -206,6 +231,18 @@ int wmain(int argc, wchar_t** argv) {
     }
   }
 
+  if (failures > 0) {
+    writer.Abort();
+    std::error_code ec;
+    fs::remove(out_path, ec);
+    std::printf("[layer] FAIL: %d shard failure(s); aborted and removed incomplete output\n",
+                failures);
+    return 1;
+  }
+
+  const bool final_complete = mark_complete && missing.empty() &&
+                              opts.expert_begin == 0 && opts.expert_end == 0;
+  writer.SetFlags(final_complete ? kN22FlagComplete : 0u);
   if (!writer.Close(err)) {
     std::printf("[layer] FAIL: %s\n", err.c_str());
     return 1;
@@ -213,7 +250,7 @@ int wmain(int argc, wchar_t** argv) {
 
   // ---------------------------------------------------------------- verify
   N22FileReader reader;
-  bool verify_ok = reader.Open(out_path, err);
+  bool verify_ok = reader.Open(out_path, err, final_complete);
   if (!verify_ok) {
     std::printf("[layer] FAIL: verify open: %s\n", err.c_str());
     return 1;
@@ -254,6 +291,11 @@ int wmain(int argc, wchar_t** argv) {
       js << "  \"file_bytes\": " << reader.FileSize() << ",\n";
       js << "  \"hashes_verified\": " << hash_ok << ",\n";
       js << "  \"hashes_bad\": " << hash_bad << ",\n";
+      js << "  \"expert_quant\": \""
+         << (opts.expert_choice == ExpertQuantChoice::Cold ? "cold"
+             : (opts.cold_expert_from < 0xFFFFFFFFu ? "mixed" : "hot"))
+         << "\",\n";
+      js << "  \"cold_after\": " << opts.cold_expert_from << ",\n";
       js << "  \"marked_complete\": " << (complete_flag ? "true" : "false") << ",\n";
       js << "  \"pass\": " << (ok ? "true" : "false") << "\n";
       js << "}\n";

@@ -44,6 +44,7 @@
   "moe_intermediate_size": 640,
   "shared_expert_intermediate_size": 640,
   "ple_layer_ids": [2],
+  "eos_token_id": 248044,
   "quant_policy": {
     "dense_quant": "Q8_G32",
     "hot_expert_quant": "Q4_G32",

@@ -208,7 +208,7 @@ add_executable(n22_tok_test src/bench/tok_test.cpp src/core/tokenizer.cpp)
 target_include_directories(n22_tok_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_compile_options(n22_tok_test PRIVATE /W4 /permissive- /utf-8 /EHsc)
 
-# Gate 2 - OpenAI-compatible server (stub model until M4 weights exist)
+# Gate 2 - OpenAI-compatible server (stub model or real/synthetic graph)
 add_executable(n22_serve
   src/serve/n22_serve.cpp
   src/serve/graph_model.cpp
@@ -218,7 +218,11 @@ add_executable(n22_serve
   src/core/model_spec.cpp
   src/core/dx12_context.cpp
   src/core/cpu_avx2_worker.cpp
+  src/core/ple.cpp
+  src/core/ple_layer.cpp
   src/pack/n22_pack.cpp
+  src/pack/n22_stream.cpp
+  src/pack/ple_store.cpp
   ${SH_M2_F32} ${SH_M2_Q8} ${SH_M2_Q4} ${SH_M2_Q3} ${SH_M2_SWIGLU}
   ${SH_M2_NORMS} ${SH_M2_HC} ${SH_M2_GDN} ${SH_M2_QSA} ${SH_M2_MOE} ${SH_M3_Q4M4})
 tm_dx12_target(n22_serve)
@@ -236,7 +240,11 @@ add_executable(n22_graph_canary
   src/core/cpu_avx2_worker.cpp
   src/core/tokenizer.cpp
   src/core/sampler.cpp
+  src/core/ple.cpp
+  src/core/ple_layer.cpp
   src/pack/n22_pack.cpp
+  src/pack/n22_stream.cpp
+  src/pack/ple_store.cpp
   ${SH_M2_F32} ${SH_M2_Q8} ${SH_M2_Q4} ${SH_M2_Q3} ${SH_M2_SWIGLU}
   ${SH_M2_NORMS} ${SH_M2_HC} ${SH_M2_GDN} ${SH_M2_QSA} ${SH_M2_MOE} ${SH_M3_Q4M4})
 tm_dx12_target(n22_graph_canary)
@@ -318,3 +326,33 @@ add_executable(n22_pack_ple
   src/pack/ple_store.cpp)
 tm_dx12_target(n22_pack_ple)
 target_link_libraries(n22_pack_ple PRIVATE bcrypt)
+
+# M4 - pack non-layer global tensors (hyper_connection_mixer, embed_tokens, lm_head)
+add_executable(n22_pack_globals
+  src/tools/pack_globals.cpp
+  src/core/model_spec.cpp
+  src/io/safetensors.cpp
+  src/pack/n22_pack.cpp
+  src/pack/n22_stream.cpp)
+tm_dx12_target(n22_pack_globals)
+target_link_libraries(n22_pack_globals PRIVATE bcrypt)
+
+# M4 - pre-build fixes verification suite
+add_executable(n22_m4_fixes_test
+  src/bench/m4_fixes_test.cpp
+  src/serve/graph_model.cpp
+  src/core/layer_runtime.cpp
+  src/core/model_spec.cpp
+  src/core/dx12_context.cpp
+  src/core/cpu_avx2_worker.cpp
+  src/core/ple.cpp
+  src/core/ple_layer.cpp
+  src/io/safetensors.cpp
+  src/pack/n22_pack.cpp
+  src/pack/n22_stream.cpp
+  src/pack/ple_store.cpp
+  ${SH_M2_F32} ${SH_M2_Q8} ${SH_M2_Q4} ${SH_M2_Q3} ${SH_M2_SWIGLU}
+  ${SH_M2_NORMS} ${SH_M2_HC} ${SH_M2_GDN} ${SH_M2_QSA} ${SH_M2_MOE} ${SH_M3_Q4M4})
+tm_dx12_target(n22_m4_fixes_test)
+target_compile_options(n22_m4_fixes_test PRIVATE /arch:AVX2)
+target_link_libraries(n22_m4_fixes_test PRIVATE bcrypt)

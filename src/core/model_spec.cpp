@@ -185,6 +185,7 @@ QuantType ParseQuantType(const std::string& name) {
   if (name == "Q8_G32") return QuantType::Q8_G32;
   if (name == "Q4_G32") return QuantType::Q4_G32;
   if (name == "Q3_G32") return QuantType::Q3_G32;
+  if (name == "I64") return QuantType::I64;
   return QuantType::F32;
 }
 
@@ -194,6 +195,7 @@ const char* QuantTypeName(QuantType q) {
     case QuantType::Q8_G32: return "Q8_G32";
     case QuantType::Q4_G32: return "Q4_G32";
     case QuantType::Q3_G32: return "Q3_G32";
+    case QuantType::I64: return "I64";
   }
   return "UNKNOWN";
 }
@@ -270,6 +272,11 @@ bool LoadModelSpec(const std::string& path, ModelSpec& out, std::string& err) {
     for (const auto& el : it_ple->second.arr()) {
       if (el.is_num()) out.ple_layer_ids.push_back(static_cast<uint32_t>(el.num()));
     }
+  }
+
+  auto it_eos = o.find("eos_token_id");
+  if (it_eos != o.end() && it_eos->second.is_num()) {
+    out.eos_token_id = static_cast<uint32_t>(it_eos->second.num());
   }
 
   auto it_qp = o.find("quant_policy");

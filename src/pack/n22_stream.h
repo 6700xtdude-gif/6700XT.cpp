@@ -41,6 +41,13 @@ class N22StreamWriter {
   // to total_record_bytes by QuantizeMatrix.
   bool Append(const QuantizedTensor& t, std::string& err);
 
+  // Update header flags (e.g. kN22FlagComplete) before calling Close().
+  void SetFlags(uint32_t flags) { flags_ = flags; }
+
+  // Closes the stream WITHOUT writing the header/TOC, leaving the reserved
+  // header all-zero (invalid magic) so an aborted pack cannot look valid.
+  void Abort();
+
   // Back-fills the header and TOC. Safe to call twice; the second is a no-op.
   bool Close(std::string& err);
 
@@ -65,8 +72,9 @@ class N22StreamWriter {
 class N22FileReader {
  public:
   // Reads only the header and the TOC, never the payload.
-  bool Open(const std::string& path, std::string& err);
+  bool Open(const std::string& path, std::string& err, bool require_complete = false);
 
+  bool IsComplete() const { return (header_.reserved0 & kN22FlagComplete) != 0u; }
   const N22FileHeader& Header() const { return header_; }
   const std::vector<N22RecordEntry>& Entries() const { return entries_; }
   const N22RecordEntry* Find(const std::string& name) const;

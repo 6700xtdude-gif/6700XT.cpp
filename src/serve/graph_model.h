@@ -11,7 +11,10 @@
 #include "core/dx12_context.h"
 #include "core/layer_runtime.h"
 #include "core/model_spec.h"
+#include "core/ple.h"
+#include "core/ple_layer.h"
 #include "pack/n22_pack.h"
+#include "pack/ple_store.h"
 #include "serve/model.h"
 
 #include <memory>
@@ -27,6 +30,15 @@ class GraphModel : public IModel {
     std::string workdir = "test_data/verify/graph";
     std::string name = "taylormade-synthetic-graph";
     uint64_t seed = 6700;
+
+    // Real-store mode (when store_dir is non-empty).
+    std::string store_dir;
+    std::string stripe_dir;
+    std::string ple_path;
+    uint32_t max_layers = 0;  // 0 = all sp_.num_hidden_layers
+    uint32_t hot_experts_per_layer = 3;
+    uint32_t max_seq = 512;
+    bool require_complete = true;
   };
 
   ~GraphModel() override;
@@ -35,7 +47,7 @@ class GraphModel : public IModel {
 
   std::string Name() const override { return name_; }
   uint32_t VocabSize() const override { return sp_.vocab_size; }
-  uint32_t EosId() const override { return 0xFFFFFFFFu; }  // synthetic model has no EOS
+  uint32_t EosId() const override { return sp_.eos_token_id; }
 
   // Runs the full prefix and returns logits for the next token. State is reset first,
   // so calls are pure functions of `ids` (deterministic, invariant I7).
@@ -44,6 +56,7 @@ class GraphModel : public IModel {
   const ModelSpec& spec() const { return sp_; }
 
  private:
+  bool InitFromStore(const Config& cfg, std::string& err);
   std::vector<float> ForwardHidden(const std::vector<uint32_t>& ids);
   std::vector<float> EmbedRow(uint32_t id) const;
 
@@ -58,11 +71,15 @@ class GraphModel : public IModel {
   std::vector<std::unique_ptr<PackedLayerPackage>> pkgs_;
   std::vector<std::unique_ptr<TaylormadeLayerRunner>> runners_;
 
+  bool has_ple_ = false;
+  uint32_t ple_layer_idx_ = 0xFFFFFFFFu;
+  PleIndexer ple_indexer_;
+  PleLayer ple_layer_;
+  PleStoreReader ple_reader_;
+
   std::vector<float> embed_;
-  std::vector<float> final_norm_;
   // Global hyper-connection mixer: combines the four residual branches into one
-  // before the final norm. Without it the last layer's branch 0 is used directly,
-  // which is not the model.
+  // before lm_head (Qwen4Exp has no separate final RMSNorm after the mixer).
   std::vector<float> mixer_hc_norm_;  // [hcH]
   std::vector<float> mixer_down_;     // [hc_lowrank, hcH]
   std::vector<float> mixer_up_;       // [hcH, hc_lowrank]

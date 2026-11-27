@@ -17,6 +17,7 @@ enum class QuantType : uint8_t {
   Q8_G32 = 1,
   Q4_G32 = 2,
   Q3_G32 = 3,
+  I64 = 4,
 };
 
 struct QuantPolicy {
@@ -69,6 +70,7 @@ struct ModelSpec {
   uint32_t shared_expert_intermediate_size = 0;
 
   std::vector<uint32_t> ple_layer_ids;
+  uint32_t eos_token_id = 0xFFFFFFFFu;
   QuantPolicy quant_policy;
 
   // Derived helpers (never hardcoded)

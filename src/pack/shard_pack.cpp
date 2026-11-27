@@ -40,6 +40,36 @@ bool PackShard(const SafetensorsFile& st, const ModelSpec& spec, const ShardPack
     // would be wrong in both layout and size, so it belongs to its own row store.
     if (rel.find("ngram_embedding") != std::string::npos) continue;
 
+    // 64-bit integer metadata (PLE hash multipliers, vocab sizes, offsets) must
+    // be preserved bit-exact and never cast through float32.
+    if (t.dtype == StDtype::I64) {
+      std::vector<int64_t> vals;
+      if (!st.ReadTensorI64(t, vals, err)) return false;
+      uint32_t rows = 0, cols = 0;
+      t.RowsCols(rows, cols);
+      if (rows == 0 || cols == 0) {
+        err = "empty I64 tensor: " + t.name;
+        return false;
+      }
+      QuantizedTensor qt = PackRawI64(rel, vals.data(), rows, cols);
+      PackedTensorStat s;
+      s.name = rel;
+      s.role = TensorRole::Norm;
+      s.quant = QuantType::I64;
+      s.rows = rows;
+      s.cols = cols;
+      s.source_bytes = t.nbytes;
+      s.packed_bytes = qt.total_record_bytes;
+      s.rel_l2 = 0.0;
+      s.cosine = 1.0;
+
+      out.source_bytes += t.nbytes;
+      out.packed_bytes += qt.total_record_bytes;
+      out.tensors.push_back(std::move(qt));
+      out.stats.push_back(std::move(s));
+      continue;
+    }
+
     // Stacked routed experts: [n_experts, X, Y] -> one record per expert.
     const bool stacked = t.Ndim() == 3 && rel.find(".experts.") != std::string::npos;
     if (stacked && opts.split_stacked_experts) {
@@ -47,7 +77,6 @@ bool PackShard(const SafetensorsFile& st, const ModelSpec& spec, const ShardPack
       const uint64_t rows = t.shape[1];
       const uint64_t cols = t.shape[2];
       const uint64_t per_expert_bytes = rows * cols * elem;
-      const QuantType q = QuantForRole(spec, ClassifyTensorRole(rel), opts.expert_choice);
 
       uint64_t begin = opts.expert_begin;
       uint64_t end = opts.expert_end ? opts.expert_end : n_exp;
@@ -57,6 +86,11 @@ bool PackShard(const SafetensorsFile& st, const ModelSpec& spec, const ShardPack
       std::vector<uint8_t> raw;
       std::vector<float> slice;
       for (uint64_t e = begin; e < end; ++e) {
+        const ExpertQuantChoice e_choice =
+            (opts.expert_choice == ExpertQuantChoice::Cold || e >= opts.cold_expert_from)
+                ? ExpertQuantChoice::Cold
+                : ExpertQuantChoice::Hot;
+        const QuantType q = QuantForRole(spec, TensorRole::Expert, e_choice);
         if (!st.ReadRawRange(t, e * per_expert_bytes, per_expert_bytes, raw, err)) return false;
         if (!st.ConvertToF32(t.dtype, raw.data(), raw.size(), slice, err)) return false;
 

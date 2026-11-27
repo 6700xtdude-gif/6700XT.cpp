@@ -1,8 +1,11 @@
 #include "serve/graph_model.h"
 
+#include "pack/n22_stream.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <random>
 
@@ -10,6 +13,65 @@ namespace tmade {
 namespace {
 
 namespace fs = std::filesystem;
+
+bool DequantizeN22Record(const N22LoadedFile& f, const std::string& name, std::vector<float>& out,
+                         std::string& err) {
+  const N22RecordEntry* e = f.Find(name);
+  if (!e) {
+    err = "missing record in .n22: " + name;
+    return false;
+  }
+  const QuantType q = static_cast<QuantType>(e->quant_type);
+  if (q == QuantType::I64) {
+    err = "cannot dequantize I64 record to float: " + name;
+    return false;
+  }
+  QuantizedTensor qt;
+  qt.name = name;
+  qt.rows = e->rows;
+  qt.cols = e->cols;
+  qt.quant_type = q;
+  qt.weights_bytes = e->weights_bytes;
+  qt.scales_offset = e->scales_offset;
+  qt.scales_bytes = e->scales_bytes;
+  qt.total_record_bytes = e->record_bytes;
+  qt.payload.resize(static_cast<size_t>(e->record_bytes));
+  std::memcpy(qt.payload.data(), f.blob.data() + e->file_offset,
+              static_cast<size_t>(e->record_bytes));
+  out = DequantizeMatrix(qt);
+  return true;
+}
+
+bool ReadI64N22Record(const N22LoadedFile& f, const std::string& name, std::vector<uint64_t>& out,
+                      std::string& err) {
+  const N22RecordEntry* e = f.Find(name);
+  if (!e) {
+    err = "missing I64 record in .n22: " + name;
+    return false;
+  }
+  if (static_cast<QuantType>(e->quant_type) != QuantType::I64) {
+    err = "expected I64 record for " + name;
+    return false;
+  }
+  const size_t n = static_cast<size_t>(e->rows) * static_cast<size_t>(e->cols);
+  out.resize(n);
+  if (n > 0) {
+    std::memcpy(out.data(), f.blob.data() + e->file_offset, n * sizeof(uint64_t));
+  }
+  return true;
+}
+
+std::string FindExistingFile(const std::string& dir_a, const std::string& dir_b,
+                             const std::vector<std::string>& names) {
+  for (const auto& dir : {dir_a, dir_b}) {
+    if (dir.empty()) continue;
+    for (const auto& nm : names) {
+      const fs::path p = fs::path(dir) / nm;
+      if (fs::exists(p)) return p.string();
+    }
+  }
+  return {};
+}
 
 LayerWeightsRaw MakeSyntheticLayerWeights(const ModelSpec& sp, uint32_t layer_idx, uint32_t seed) {
   LayerWeightsRaw out;
@@ -79,6 +141,16 @@ GraphModel::~GraphModel() = default;
 bool GraphModel::Init(const Config& cfg, std::string& err) {
   cfg_ = cfg;
   name_ = cfg.name;
+  ready_ = false;
+  has_ple_ = false;
+  ple_layer_idx_ = 0xFFFFFFFFu;
+  pkgs_.clear();
+  runners_.clear();
+  embed_.clear();
+
+  if (!cfg.store_dir.empty()) {
+    return InitFromStore(cfg, err);
+  }
 
   if (!dx_.Init(4096ull * 1024 * 1024, err)) return false;
   if (!LoadModelSpec(cfg.spec_path, sp_, err)) return false;
@@ -91,7 +163,6 @@ bool GraphModel::Init(const Config& cfg, std::string& err) {
   std::normal_distribution<float> edist(0.0f, 0.05f);
   embed_.assign(static_cast<size_t>(V) * H, 0.0f);
   for (auto& v : embed_) v = edist(grng);
-  final_norm_.assign(H, 1.0f);
   std::vector<float> lmhead(static_cast<size_t>(V) * H, 0.0f);
   for (auto& v : lmhead) v = edist(grng);
 
@@ -104,20 +175,19 @@ bool GraphModel::Init(const Config& cfg, std::string& err) {
   for (auto& v : mixer_up_) v = edist(grng);
 
   std::vector<QuantizedTensor> globals;
-  globals.push_back(QuantizeMatrix("embed.weight", embed_.data(), V, H, QuantType::Q8_G32));
-  globals.push_back(QuantizeMatrix("final_norm.weight", final_norm_.data(), 1, H, QuantType::F32));
+  globals.push_back(QuantizeMatrix("embed_tokens.weight", embed_.data(), V, H, QuantType::Q8_G32));
   globals.push_back(QuantizeMatrix("lm_head.weight", lmhead.data(), V, H, QuantType::Q8_G32));
   globals.push_back(QuantizeMatrix("hyper_connection_mixer.hc_norm.weight", mixer_hc_norm_.data(), 1,
                                    hcH, QuantType::F32));
   globals.push_back(QuantizeMatrix("hyper_connection_mixer.input_mix_weight_down.weight",
-                                   mixer_down_.data(), sp_.hc_lowrank, hcH, QuantType::Q8_G32));
+                                   mixer_down_.data(), sp_.hc_lowrank, hcH, QuantType::F32));
   globals.push_back(QuantizeMatrix("hyper_connection_mixer.input_mix_weight_up.weight",
-                                   mixer_up_.data(), hcH, sp_.hc_lowrank, QuantType::Q8_G32));
+                                   mixer_up_.data(), hcH, sp_.hc_lowrank, QuantType::F32));
 
   fs::create_directories(cfg.workdir);
   const std::string gpath = cfg.workdir + "/globals.n22";
-  if (!WriteN22File(gpath, sp_.spec_sha256, globals, err)) return false;
-  if (!LoadN22File(gpath, pkg_globals_.n22, err)) return false;
+  if (!WriteN22File(gpath, sp_.spec_sha256, globals, err, kN22FlagComplete)) return false;
+  if (!LoadN22File(gpath, pkg_globals_.n22, err, kN22LoadMaxBytes, true)) return false;
   {
     uint64_t data_base = pkg_globals_.n22.header.data_offset;
     uint64_t bytes = pkg_globals_.n22.blob.size() - data_base;
@@ -169,26 +239,276 @@ bool GraphModel::Init(const Config& cfg, std::string& err) {
   return true;
 }
 
+bool GraphModel::InitFromStore(const Config& cfg, std::string& err) {
+  if (!dx_.Init(4096ull * 1024 * 1024, err)) return false;
+  if (!LoadModelSpec(cfg.spec_path, sp_, err)) return false;
+
+  const std::string gpath = FindExistingFile(cfg.store_dir, cfg.stripe_dir, {"globals.n22"});
+  if (gpath.empty()) {
+    err = "globals.n22 not found in " + cfg.store_dir;
+    return false;
+  }
+  if (!LoadN22File(gpath, pkg_globals_.n22, err, kN22LoadMaxBytes, cfg.require_complete)) {
+    return false;
+  }
+
+  if (!DequantizeN22Record(pkg_globals_.n22, "hyper_connection_mixer.hc_norm.weight",
+                           mixer_hc_norm_, err) ||
+      !DequantizeN22Record(pkg_globals_.n22, "hyper_connection_mixer.input_mix_weight_down.weight",
+                           mixer_down_, err) ||
+      !DequantizeN22Record(pkg_globals_.n22, "hyper_connection_mixer.input_mix_weight_up.weight",
+                           mixer_up_, err)) {
+    return false;
+  }
+  if (!pkg_globals_.n22.Find("embed_tokens.weight")) {
+    err = "globals.n22 missing embed_tokens.weight";
+    return false;
+  }
+  const N22RecordEntry* lm = pkg_globals_.n22.Find("lm_head.weight");
+  if (!lm) {
+    err = "globals.n22 missing lm_head.weight";
+    return false;
+  }
+  pkg_globals_.vram_weights = dx_.CreateBuffer(lm->record_bytes, D3D12_HEAP_TYPE_DEFAULT,
+                                               D3D12_RESOURCE_FLAG_NONE,
+                                               D3D12_RESOURCE_STATE_COPY_DEST);
+  if (!pkg_globals_.vram_weights.res) {
+    err = "Failed to allocate VRAM for lm_head.weight";
+    return false;
+  }
+  if (!dx_.UploadImmediate(pkg_globals_.vram_weights,
+                           pkg_globals_.n22.blob.data() + lm->file_offset, lm->record_bytes)) {
+    err = "UploadImmediate failed for lm_head.weight";
+    return false;
+  }
+  {
+    GpuMatrixView gv{};
+    gv.w_va = pkg_globals_.vram_weights.va;
+    gv.s_va = pkg_globals_.vram_weights.va + lm->scales_offset;
+    gv.rows = lm->rows;
+    gv.cols = lm->cols;
+    gv.q = static_cast<QuantType>(lm->quant_type);
+    pkg_globals_.gpu_views.emplace("lm_head.weight", gv);
+  }
+
+  const uint32_t n_layers = (cfg.max_layers > 0 && cfg.max_layers < sp_.num_hidden_layers)
+                                ? cfg.max_layers
+                                : sp_.num_hidden_layers;
+
+  for (uint32_t li = 0; li < n_layers; ++li) {
+    const std::string lpath = FindExistingFile(
+        cfg.store_dir, cfg.stripe_dir,
+        {"layer" + std::to_string(li) + ".n22", "layer" + std::to_string(li) + "_full.n22"});
+    if (lpath.empty()) {
+      err = "layer " + std::to_string(li) + ".n22 not found in store_dir/stripe_dir";
+      return false;
+    }
+
+    // Peek TOC first to discover which experts are present in this layer store.
+    N22FileReader peek;
+    if (!peek.Open(lpath, err, cfg.require_complete)) return false;
+    std::vector<uint32_t> present_exps;
+    const std::string exp_pfx = "mlp.experts.gate_up_proj.";
+    for (const auto& e : peek.Entries()) {
+      const std::string nm(e.name, strnlen(e.name, sizeof(e.name)));
+      if (nm.rfind(exp_pfx, 0) == 0) {
+        present_exps.push_back(static_cast<uint32_t>(std::stoul(nm.substr(exp_pfx.size()))));
+      }
+    }
+    std::sort(present_exps.begin(), present_exps.end());
+    std::vector<uint32_t> hot_ids;
+    for (uint32_t i = 0; i < present_exps.size() && i < cfg.hot_experts_per_layer; ++i) {
+      hot_ids.push_back(present_exps[i]);
+    }
+
+    auto pkg = std::make_unique<PackedLayerPackage>();
+    if (!LoadPackedLayerFromN22(dx_, sp_, lpath, hot_ids, *pkg, err, cfg.require_complete)) {
+      return false;
+    }
+
+    // Initialize PLE on the configured 1-based layer (ple_layer_ids = [2] -> li = 1).
+    const bool is_ple =
+        std::find(sp_.ple_layer_ids.begin(), sp_.ple_layer_ids.end(), li + 1u) !=
+        sp_.ple_layer_ids.end();
+    if (is_ple && !cfg.ple_path.empty()) {
+      if (!ple_reader_.Open(cfg.ple_path, err)) return false;
+      std::vector<uint64_t> mults, vsizes, offsets;
+      if (!ReadI64N22Record(pkg->n22, "ple.ple_embedding.layer_multipliers", mults, err) ||
+          !ReadI64N22Record(pkg->n22, "ple.ple_embedding.ngram_heads_vocab_sizes", vsizes, err) ||
+          !ReadI64N22Record(pkg->n22, "ple.ple_embedding.ngram_heads_offsets", offsets, err)) {
+        return false;
+      }
+      PleLayerWeights pw;
+      if (!DequantizeN22Record(pkg->n22, "ple.key_proj.weight", pw.key_proj, err) ||
+          !DequantizeN22Record(pkg->n22, "ple.value_proj.weight", pw.value_proj, err) ||
+          !DequantizeN22Record(pkg->n22, "ple.norm_key.weight", pw.norm_key, err) ||
+          !DequantizeN22Record(pkg->n22, "ple.norm_query.weight", pw.norm_query, err) ||
+          !DequantizeN22Record(pkg->n22, "ple.norm_conv.weight", pw.norm_conv, err) ||
+          !DequantizeN22Record(pkg->n22, "ple.conv1d.weight", pw.conv1d, err)) {
+        return false;
+      }
+
+      const N22RecordEntry* kp = pkg->n22.Find("ple.key_proj.weight");
+      const N22RecordEntry* cv = pkg->n22.Find("ple.conv1d.weight");
+      const uint32_t ngram_sz = static_cast<uint32_t>(mults.size());
+
+      PleConfig pc;
+      pc.ngram_size = ngram_sz;
+      pc.heads_per_ngram =
+          (ngram_sz > 1) ? static_cast<uint32_t>(vsizes.size()) / (ngram_sz - 1u) : 0u;
+      pc.ple_embed_dim = kp->cols;
+      pc.eos_token_id = EosId();
+      pc.rows_per_shard = ple_reader_.Header().rows;
+      pc.num_shards = 1u;
+      pc.layer_multipliers = std::move(mults);
+      pc.head_vocab_sizes = std::move(vsizes);
+      pc.head_offsets = std::move(offsets);
+      if (!ple_indexer_.Init(pc, err)) return false;
+
+      PleLayerShape ps;
+      ps.hidden = sp_.hidden_size;
+      ps.hc_count = sp_.hc_count;
+      ps.ple_embed_dim = kp->cols;
+      ps.conv_kernel = cv->cols;
+      ps.conv_dilation = ngram_sz;
+      ps.rms_eps = sp_.rms_norm_eps;
+      if (!ple_layer_.Init(ps, pw, err)) return false;
+
+      has_ple_ = true;
+      ple_layer_idx_ = li;
+    }
+
+    auto run = std::make_unique<TaylormadeLayerRunner>();
+    if (!run->Init(&dx_, &cpu_, sp_, sp_.layer_types[li], pkg.get(), hot_ids, cfg.max_seq)) {
+      err = "TaylormadeLayerRunner::Init failed on layer " + std::to_string(li);
+      return false;
+    }
+    run->SetExpertSubsetMode(true);
+    run->SetExpertAvailableMask(present_exps);
+    pkgs_.push_back(std::move(pkg));
+    runners_.push_back(std::move(run));
+  }
+
+  b_final_ = dx_.CreateBuffer(sp_.hidden_size * 4ull, D3D12_HEAP_TYPE_DEFAULT,
+                              D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+  b_logits_ = dx_.CreateBuffer(sp_.vocab_size * 4ull, D3D12_HEAP_TYPE_DEFAULT,
+                               D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                               D3D12_RESOURCE_STATE_COMMON);
+  if (!b_final_.res || !b_logits_.res) {
+    err = "Failed to allocate final/logits buffers";
+    return false;
+  }
+
+  ready_ = true;
+  return true;
+}
+
 std::vector<float> GraphModel::EmbedRow(uint32_t id) const {
   const uint32_t H = sp_.hidden_size;
   const uint32_t hcH = sp_.hc_hidden_size();
   id = std::min(id, sp_.vocab_size - 1);
   std::vector<float> h(hcH, 0.0f);
+
+  if (!embed_.empty()) {
+    for (uint32_t c = 0; c < sp_.hc_count; ++c) {
+      for (uint32_t d = 0; d < H; ++d) h[c * H + d] = embed_[static_cast<size_t>(id) * H + d];
+    }
+    return h;
+  }
+
+  const N22RecordEntry* e = pkg_globals_.n22.Find("embed_tokens.weight");
+  if (!e) return h;
+  std::vector<float> row(H, 0.0f);
+  const QuantType q = static_cast<QuantType>(e->quant_type);
+  const uint32_t cols = e->cols;
+  const uint32_t groups_per_row = cols / 32u;
+  const uint8_t* w_base = pkg_globals_.n22.WeightsPtr(*e);
+  const uint16_t* s_base = pkg_globals_.n22.ScalesPtr(*e);
+
+  if (q == QuantType::F32) {
+    const float* src = reinterpret_cast<const float*>(w_base) + static_cast<size_t>(id) * cols;
+    for (uint32_t d = 0; d < H; ++d) row[d] = src[d];
+  } else if (q == QuantType::Q8_G32) {
+    const uint64_t g0 = static_cast<uint64_t>(id) * groups_per_row;
+    const int8_t* src = reinterpret_cast<const int8_t*>(w_base) + static_cast<size_t>(id) * cols;
+    for (uint32_t g = 0; g < groups_per_row; ++g) {
+      const float sc = F16ToF32(s_base[g0 + g]);
+      for (uint32_t k = 0; k < 32; ++k) row[g * 32u + k] = static_cast<float>(src[g * 32u + k]) * sc;
+    }
+  } else if (q == QuantType::Q4_G32) {
+    const uint64_t g0 = static_cast<uint64_t>(id) * groups_per_row;
+    const uint32_t* src = reinterpret_cast<const uint32_t*>(w_base) + g0 * 4ull;
+    for (uint32_t g = 0; g < groups_per_row; ++g) {
+      const float sc = F16ToF32(s_base[g0 + g]);
+      for (uint32_t w = 0; w < 4; ++w) {
+        const uint32_t word = src[g * 4u + w];
+        for (uint32_t j = 0; j < 8; ++j) {
+          const float qv = static_cast<float>((word >> (j * 4)) & 0xFu) - 8.0f;
+          row[g * 32u + w * 8u + j] = qv * sc;
+        }
+      }
+    }
+  } else if (q == QuantType::Q3_G32) {
+    const uint64_t g0 = static_cast<uint64_t>(id) * groups_per_row;
+    const uint32_t* src = reinterpret_cast<const uint32_t*>(w_base) + g0 * 3ull;
+    for (uint32_t g = 0; g < groups_per_row; ++g) {
+      const float sc = F16ToF32(s_base[g0 + g]);
+      const uint32_t u0 = src[g * 3u + 0];
+      const uint32_t u1 = src[g * 3u + 1];
+      const uint32_t u2 = src[g * 3u + 2];
+      for (uint32_t k = 0; k < 32; ++k) {
+        const uint32_t lo = (k < 16) ? ((u0 >> (k * 2)) & 3u) : ((u1 >> ((k - 16) * 2)) & 3u);
+        const uint32_t hi = (u2 >> k) & 1u;
+        const float qv = static_cast<float>(lo | (hi << 2)) - 4.0f;
+        row[g * 32u + k] = qv * sc;
+      }
+    }
+  }
+
   for (uint32_t c = 0; c < sp_.hc_count; ++c) {
-    for (uint32_t d = 0; d < H; ++d) h[c * H + d] = embed_[static_cast<size_t>(id) * H + d];
+    for (uint32_t d = 0; d < H; ++d) h[c * H + d] = row[d];
   }
   return h;
 }
 
 std::vector<float> GraphModel::ForwardHidden(const std::vector<uint32_t>& ids) {
   for (auto& r : runners_) r->ResetState();
+  std::vector<uint32_t> ple_ctx;
+  std::vector<uint64_t> ple_indices;
+  std::vector<uint16_t> ple_bf16;
+  std::vector<float> ple_emb;
+  std::vector<float> ple_delta;
+  if (has_ple_) {
+    ple_layer_.ResetState();
+    ple_ctx.assign(ple_indexer_.Config().context_len(), EosId());
+    ple_indices.resize(ple_indexer_.Config().head_count());
+    const uint32_t emb_dim = ple_indexer_.Config().ple_embed_dim;
+    ple_bf16.resize(emb_dim);
+    ple_emb.resize(emb_dim);
+    ple_delta.resize(sp_.hc_hidden_size());
+  }
+
   std::vector<float> hstate = EmbedRow(ids.empty() ? 0u : ids[0]);
   uint32_t pos = 0;
   for (size_t i = 0; i < ids.size(); ++i) {
-    if (i > 0) hstate = EmbedRow(ids[i]);
+    const uint32_t tok = ids[i];
+    if (i > 0) hstate = EmbedRow(tok);
     pos = static_cast<uint32_t>(i);
-    for (auto& run : runners_) {
-      TaylormadeLayerRunner* r = run.get();
+    for (uint32_t li = 0; li < runners_.size(); ++li) {
+      if (has_ple_ && li == ple_layer_idx_) {
+        ple_indexer_.ComputeIndices(&tok, 1, ple_ctx.data(), ple_indices.data());
+        std::string ple_err;
+        if (ple_reader_.Gather(ple_indices.data(), ple_indexer_.Config().head_count(),
+                               ple_bf16.data(), ple_err)) {
+          for (size_t k = 0; k < ple_bf16.size(); ++k) ple_emb[k] = Bf16ToF32(ple_bf16[k]);
+          if (ple_layer_.Forward(hstate.data(), ple_emb.data(), 1, ple_delta.data())) {
+            for (size_t k = 0; k < hstate.size(); ++k) hstate[k] += ple_delta[k];
+          }
+        }
+        ple_indexer_.AdvanceContext(ple_ctx, &tok, 1);
+      }
+
+      TaylormadeLayerRunner* r = runners_[li].get();
       r->UploadHyper(hstate);
       dx_.BeginList(); r->EmitDenseAndRouter(pos); dx_.SubmitAndWait();
       RoutingInfo ri = r->ReadRouting();
@@ -211,8 +531,7 @@ std::vector<float> GraphModel::Logits(const std::vector<uint32_t>& ids) {
   std::vector<float> hstate = ForwardHidden(ids);
 
   // Global hyper-connection mixer (Qwen4ExpTextGatedResidual, use_combine=False):
-  // grouped RMSNorm, low-rank gate, then a mean over the four branches. Using
-  // branch 0 alone would not be the model.
+  // grouped RMSNorm, low-rank gate, then mean over the four branches directly into lm_head.
   const uint32_t hc = sp_.hc_count;
   const uint32_t lowrank = sp_.hc_lowrank;
 
@@ -250,19 +569,19 @@ std::vector<float> GraphModel::Logits(const std::vector<uint32_t>& ids) {
     h[d] = acc / static_cast<float>(hc);
   }
 
-  double sq = 0.0;
-  for (float v : h) sq += static_cast<double>(v) * v;
-  float inv = static_cast<float>(1.0 / std::sqrt(sq / H + sp_.rms_norm_eps));
-  for (uint32_t d = 0; d < H; ++d) h[d] = h[d] * inv * (1.0f + final_norm_[d]);
   dx_.UploadImmediate(b_final_, h.data(), H * 4ull);
 
   const auto& mv = pkg_globals_.gpu_views.at("lm_head.weight");
+  ID3D12PipelineState* pso = (mv.q == QuantType::F32)    ? dx_.pso_gemv_f32.Get()
+                           : (mv.q == QuantType::Q8_G32) ? dx_.pso_gemv_q8.Get()
+                           : (mv.q == QuantType::Q4_G32) ? dx_.pso_gemv_q4.Get()
+                           : dx_.pso_gemv_q3.Get();
   dx_.BeginList();
-  dx_.list->SetPipelineState(dx_.pso_gemv_q8.Get());
+  dx_.list->SetPipelineState(pso);
   uint32_t c[4] = {mv.rows, mv.cols, mv.cols / 32u, 0u};
   dx_.list->SetComputeRoot32BitConstants(0, 4, c, 0);
   dx_.list->SetComputeRootShaderResourceView(1, mv.w_va);
-  dx_.list->SetComputeRootShaderResourceView(2, mv.s_va);
+  dx_.list->SetComputeRootShaderResourceView(2, (mv.q == QuantType::F32) ? mv.w_va : mv.s_va);
   dx_.list->SetComputeRootShaderResourceView(3, b_final_.va);
   dx_.list->SetComputeRootUnorderedAccessView(9, b_logits_.va);
   dx_.list->Dispatch((mv.rows + 31u) / 32u, 1, 1);

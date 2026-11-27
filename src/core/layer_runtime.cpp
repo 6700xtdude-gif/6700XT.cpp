@@ -145,7 +145,9 @@ bool BuildAndUploadLayer(Dx12Context& dx, const ModelSpec& sp, LayerType ltype,
     pack_one("mlp.experts.down_proj." + std::to_string(e), eq);
   }
 
-  if (!WriteN22File(n22_path, sp.spec_sha256, qts, err)) return false;
+  const uint32_t layer_flags =
+      (expert_ids.size() == sp.num_experts) ? kN22FlagComplete : 0u;
+  if (!WriteN22File(n22_path, sp.spec_sha256, qts, err, layer_flags)) return false;
   if (!LoadN22File(n22_path, out.n22, err)) return false;
 
   uint64_t data_base = out.n22.header.data_offset;
@@ -177,6 +179,99 @@ bool BuildAndUploadLayer(Dx12Context& dx, const ModelSpec& sp, LayerType ltype,
     cv.cols = e.cols;
     cv.q = static_cast<QuantType>(e.quant_type);
     out.cpu_views.emplace(e.name, cv);
+  }
+  return true;
+}
+
+bool LoadPackedLayerFromN22(Dx12Context& dx, const ModelSpec& sp, const std::string& n22_path,
+                            const std::vector<uint32_t>& hot_gpu_experts, PackedLayerPackage& out,
+                            std::string& err, bool require_complete) {
+  out = PackedLayerPackage{};
+  if (!LoadN22File(n22_path, out.n22, err, kN22LoadMaxBytes, require_complete)) {
+    return false;
+  }
+  if (!sp.spec_sha256.empty() &&
+      std::strncmp(out.n22.header.spec_sha256, sp.spec_sha256.c_str(),
+                   std::min<size_t>(64, sp.spec_sha256.size())) != 0) {
+    std::fprintf(stderr, "[layer_load] WARN: %s spec_sha256 differs from current ModelSpec\n",
+                 n22_path.c_str());
+  }
+
+  std::unordered_map<uint32_t, bool> hot_set;
+  for (uint32_t id : hot_gpu_experts) hot_set[id] = true;
+
+  auto is_expert_record = [](const std::string& name, uint32_t& expert_id) -> bool {
+    const char* pfx1 = "mlp.experts.gate_up_proj.";
+    const char* pfx2 = "mlp.experts.down_proj.";
+    size_t pos = 0;
+    if (name.rfind(pfx1, 0) == 0) pos = std::strlen(pfx1);
+    else if (name.rfind(pfx2, 0) == 0) pos = std::strlen(pfx2);
+    else return false;
+    if (pos >= name.size()) return false;
+    char* endp = nullptr;
+    unsigned long v = std::strtoul(name.c_str() + pos, &endp, 10);
+    if (endp == name.c_str() + pos || *endp != '\0') return false;
+    expert_id = static_cast<uint32_t>(v);
+    return true;
+  };
+
+  std::vector<const N22RecordEntry*> vram_entries;
+  uint64_t total_vram_bytes = 0;
+  for (const auto& e : out.n22.entries) {
+    const std::string name(e.name, strnlen(e.name, sizeof(e.name)));
+    // Populate CPU views for all non-I64 tensors (experts live in DDR4 RAM).
+    if (static_cast<QuantType>(e.quant_type) != QuantType::I64) {
+      CpuMatrixView cv{};
+      cv.w = out.n22.WeightsPtr(e);
+      cv.s = out.n22.ScalesPtr(e);
+      cv.rows = e.rows;
+      cv.cols = e.cols;
+      cv.q = static_cast<QuantType>(e.quant_type);
+      out.cpu_views.emplace(name, cv);
+    }
+
+    // PLE weights & I64 constants stay host-side; only dense/router/shared/HC and
+    // designated hot experts upload to VRAM.
+    if (name.rfind("ple.", 0) == 0) continue;
+    uint32_t exp_id = 0;
+    if (is_expert_record(name, exp_id) && hot_set.count(exp_id) == 0) continue;
+
+    vram_entries.push_back(&e);
+    total_vram_bytes += e.record_bytes;
+  }
+
+  if (total_vram_bytes > 0) {
+    std::vector<uint8_t> vram_stage(static_cast<size_t>(total_vram_bytes), 0u);
+    uint64_t cursor = 0;
+    for (const N22RecordEntry* e : vram_entries) {
+      std::memcpy(vram_stage.data() + cursor, out.n22.blob.data() + e->file_offset,
+                  static_cast<size_t>(e->record_bytes));
+      cursor += e->record_bytes;
+    }
+
+    out.vram_weights = dx.CreateBuffer(total_vram_bytes, D3D12_HEAP_TYPE_DEFAULT,
+                                       D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+    if (!out.vram_weights.res) {
+      err = "Failed to allocate VRAM weight buffer for " + n22_path;
+      return false;
+    }
+    if (!dx.UploadImmediate(out.vram_weights, vram_stage.data(), total_vram_bytes)) {
+      err = "UploadImmediate failed for " + n22_path;
+      return false;
+    }
+
+    cursor = 0;
+    for (const N22RecordEntry* e : vram_entries) {
+      const std::string name(e->name, strnlen(e->name, sizeof(e->name)));
+      GpuMatrixView gv{};
+      gv.w_va = out.vram_weights.va + cursor;
+      gv.s_va = out.vram_weights.va + cursor + e->scales_offset;
+      gv.rows = e->rows;
+      gv.cols = e->cols;
+      gv.q = static_cast<QuantType>(e->quant_type);
+      out.gpu_views.emplace(name, gv);
+      cursor += e->record_bytes;
+    }
   }
   return true;
 }
