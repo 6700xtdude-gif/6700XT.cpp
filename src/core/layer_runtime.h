@@ -109,6 +109,9 @@ class TaylormadeLayerRunner {
   // Calls UploadImmediate internally: invoke it outside an open command list.
   void SetExpertAvailableMask(const std::vector<uint32_t>& present_ids);
 
+  // Diagnostics: skip the QSA GQA attention dispatch to attribute its cost.
+  void SetSkipQsaAttention(bool on) { skip_qsa_gqa_ = on; }
+
   // Fixture honesty: how many routed experts actually existed in this layer package.
   uint64_t experts_requested = 0;
   uint64_t experts_kept = 0;
@@ -133,6 +136,7 @@ class TaylormadeLayerRunner {
 
  private:
   bool allow_expert_subset_ = false;
+  bool skip_qsa_gqa_ = false;
   GpuBuffer b_expert_mask;
   bool mask_on_ = false;
   uint32_t last_gpu_k_ = 0;

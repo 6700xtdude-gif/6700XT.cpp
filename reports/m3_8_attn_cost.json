@@ -1,0 +1,11 @@
+{
+  "tool": "Taylormade n22_m38_attn_cost",
+  "timestamp_local": "2026-11-27T13:55:42",
+  "spec_sha256": "b902f63f9c600bd809652f73b71a61e3c90dfcfaea2d2d5011296c91e53f51cd",
+  "i5_preflight": {"host_uptime_min": 2889.41, "vram_dedicated_mib": 223.867, "vram_under_10800_mib": true},
+  "config": {"layer": "QSA (layer 3 weights)", "positions": "8..55", "warmup": 8, "reps": 40},
+  "dense_with_attention_ms": 2.2609,
+  "dense_without_attention_ms": 1.7564,
+  "attention_ms": 0.5045,
+  "attention_share_pct": 22.3141
+}

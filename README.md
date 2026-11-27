@@ -244,7 +244,33 @@ GPU path vs the AVX2 path (all weights are in VRAM, so this models the *compute*
   **zero CPU experts** (`16.78 tok/s` when everything is resident) or **overlapping the wait**
   (`15.01 tok/s` interleaved with a 3/7 split).
 
+### M3.8 — QSA attention cost attribution (`Observed` 2026-11-27)
+
+```powershell
+.\build\n22_m38_attn_cost.exe reports\m3_8_attn_cost.json
+```
+
+Same QSA layer, dense pass measured with and without the GQA attention dispatch (positions 8–55):
+
+| Measurement | ms |
+| :--- | ---: |
+| Dense pass with attention | `2.261` |
+| Dense pass without attention | `1.756` |
+| **Attention** | **`0.505` (22.3 % of the QSA dense pass)** |
+
+- **Attention is not the token's bottleneck.** `0.505 ms × 12` QSA layers ≈ `6 ms` of a `~177 ms`
+  token (~3 %). The projections dominate.
+- **It is single-threaded, not dispatch-bound.** `mode 2` runs the QK reduction and softmax in one
+  thread per head, so batching two query positions through it would *double* the serial work rather
+  than amortise it. The right fix, if any, is to parallelise that reduction — not to build a
+  two-row verify kernel.
+- **Block-verify conclusion:** a two-position QSA path is **not warranted on this evidence**. Verifying
+  a draft pair can simply run the existing single-position attention twice, which is already causally
+  correct; the speed question is the `0.5 ms` serial reduction, not batching.
+
 ### Fixed on the way: AVX2 worker-pool hang (`Observed`)
+
+
 
 
 

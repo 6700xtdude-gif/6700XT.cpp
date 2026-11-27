@@ -443,9 +443,11 @@ void TaylormadeLayerRunner::EmitDenseAndRouter(uint32_t pos) {
     set_qsa(1u);
     dx->list->Dispatch(1, 1, 1);
     dx->UavBarrier(vis_mask);
-    set_qsa(2u);
-    dx->list->Dispatch(sp.num_attention_heads, 1, 1);
-    dx->UavBarrier(b_attn_out);
+    if (!skip_qsa_gqa_) {
+      set_qsa(2u);
+      dx->list->Dispatch(sp.num_attention_heads, 1, 1);
+      dx->UavBarrier(b_attn_out);
+    }
 
     EmitGemv("self_attn.o_proj.weight", b_attn_out.va, b_sub_out.va);
   }

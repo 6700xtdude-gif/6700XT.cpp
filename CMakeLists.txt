@@ -177,3 +177,17 @@ add_executable(n22_m37_lru
 tm_dx12_target(n22_m37_lru)
 target_compile_options(n22_m37_lru PRIVATE /arch:AVX2)
 target_link_libraries(n22_m37_lru PRIVATE bcrypt)
+
+# M3.8 - QSA attention cost attribution
+add_executable(n22_m38_attn_cost
+  src/bench/m3_8_attn_cost.cpp
+  src/core/layer_runtime.cpp
+  src/core/model_spec.cpp
+  src/core/dx12_context.cpp
+  src/core/cpu_avx2_worker.cpp
+  src/pack/n22_pack.cpp
+  ${SH_M2_F32} ${SH_M2_Q8} ${SH_M2_Q4} ${SH_M2_Q3} ${SH_M2_SWIGLU}
+  ${SH_M2_NORMS} ${SH_M2_HC} ${SH_M2_GDN} ${SH_M2_QSA} ${SH_M2_MOE} ${SH_M3_Q4M4})
+tm_dx12_target(n22_m38_attn_cost)
+target_compile_options(n22_m38_attn_cost PRIVATE /arch:AVX2)
+target_link_libraries(n22_m38_attn_cost PRIVATE bcrypt)
