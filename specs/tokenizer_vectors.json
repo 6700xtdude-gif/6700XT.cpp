@@ -1,0 +1,39 @@
+{
+  "source": "https://huggingface.co/Qwen/Qwen3.8-Flash-Next/resolve/main/tokenizer.json",
+  "tokenizer_json_sha256": "0997f410c57a1f4e53b09e4be8f4a172d90edd9564368fb0847030937229b9f3",
+  "tokenizer_json_bytes": 12809320,
+  "model_type": "BPE",
+  "vocab_entries": 248044,
+  "merges": 247587,
+  "normalizer": "NFC",
+  "pre_tokenizer": "Split(Regex) + ByteLevel",
+  "decoder": "ByteLevel",
+  "added_tokens": 33,
+  "reference_encodings": [
+    {
+      "text": "Hello, world!",
+      "ids": [9419, 11, 1814, 0]
+    },
+    {
+      "text": "The name of this computer is",
+      "ids": [760, 803, 314, 411, 6165, 369]
+    },
+    {
+      "text": "def sha256_file(path):",
+      "ids": [727, 15402, 17, 20, 21, 2378, 5406, 1590]
+    },
+    {
+      "text": "  return hashlib.sha256(open(path,'rb').read()).hexdigest()",
+      "ids": [220, 460, 52665, 62197, 17, 20, 21, 29964, 5406, 2800, 10365, 1760, 851, 5822, 93873, 363]
+    },
+    {
+      "text": "Oklahoma, captain.",
+      "ids": [46, 10248, 26936, 11, 23167, 13]
+    },
+    {
+      "text": "3 + 4 = 7",
+      "ids": [18, 478, 220, 19, 283, 220, 22]
+    }
+  ],
+  "note": "Reference ids produced by the HF tokenizers library from the file above; the C++ port must reproduce them exactly, and decode(ids) must round-trip to the source text."
+}

@@ -268,7 +268,28 @@ Same QSA layer, dense pass measured with and without the GQA attention dispatch 
   a draft pair can simply run the existing single-position attention twice, which is already causally
   correct; the speed question is the `0.5 ms` serial reduction, not batching.
 
+### M3.9 — End-to-end gate: assets and oracle (`Observed` 2026-11-27)
+
+The exit gate needs a tokenizer, a sampler, a server, and a model to run. Assets now in place:
+
+```powershell
+uv run --no-project python .\scripts\fetch_tokenizer.py
+```
+
+| Asset | Status |
+| :--- | :--- |
+| `tokenizer.json` (Qwen3.8-Flash-Next) | fetched, `12,809,320 B`, SHA-256 `0997f410…b9f3`, BPE `248044` vocab / `247587` merges |
+| Reference encodings | `specs/tokenizer_vectors.json` — 6 strings with HF-verified ids, all round-trip exact |
+| Normalizer / pre-tokenizer / decoder | `NFC` / `Split(Regex) + ByteLevel` / `ByteLevel` |
+| Model weights | **missing** — M4 (~360 GB) |
+
+**Not built yet:** the C++ BPE tokenizer (needs a Unicode category table for the `\p{L}\p{M}\p{N}`
+regex split), the sampler (`seed = 6700`), and `n22_serve` with `/v1/chat/completions`. **The gate is
+not closed.** The tokenizer is gitignored; `scripts/fetch_tokenizer.py` reproduces and verifies it.
+
 ### Fixed on the way: AVX2 worker-pool hang (`Observed`)
+
+
 
 
 
