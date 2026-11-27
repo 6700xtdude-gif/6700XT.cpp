@@ -167,6 +167,22 @@ std::string BuildChatPrompt(const std::vector<ChatMsg>& msgs) {
   return p;
 }
 
+// Longest prefix of `s` that ends on a UTF-8 character boundary. Streaming deltas must
+// never split a multi-byte sequence, or the JSON payload carries invalid UTF-8.
+size_t Utf8CompleteLength(const std::string& s) {
+  size_t i = 0;
+  while (i < s.size()) {
+    unsigned char c = static_cast<unsigned char>(s[i]);
+    size_t len = 1;
+    if ((c & 0xE0) == 0xC0) len = 2;
+    else if ((c & 0xF0) == 0xE0) len = 3;
+    else if ((c & 0xF8) == 0xF0) len = 4;
+    if (i + len > s.size()) break;
+    i += len;
+  }
+  return i;
+}
+
 void SendAll(SOCKET s, const std::string& data) {
   size_t sent = 0;
   while (sent < data.size()) {
@@ -323,10 +339,12 @@ int main(int argc, char** argv) {
           gen_ids.push_back(t);
 
           std::string full = tok.Decode(gen_ids);
-          std::string delta = (full.size() >= decoded_so_far.size())
-                                  ? full.substr(decoded_so_far.size())
-                                  : full;
-          decoded_so_far = full;
+          size_t boundary = Utf8CompleteLength(full);
+          std::string delta;
+          if (boundary > decoded_so_far.size()) {
+            delta = full.substr(decoded_so_far.size(), boundary - decoded_so_far.size());
+            decoded_so_far = full.substr(0, boundary);
+          }
 
           std::string chunk =
               "data: {\"id\":\"" + id + "\",\"object\":\"chat.completion.chunk\",\"created\":" +
@@ -334,6 +352,19 @@ int main(int argc, char** argv) {
               "\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"" + JsonEscape(delta) +
               "\"},\"finish_reason\":null}]}\n\n";
           SendAll(c, chunk);
+        }
+        {
+          std::string full = tok.Decode(gen_ids);
+          if (full.size() > decoded_so_far.size()) {
+            std::string tail = full.substr(decoded_so_far.size());
+            std::string chunk =
+                "data: {\"id\":\"" + id + "\",\"object\":\"chat.completion.chunk\",\"created\":" +
+                std::to_string(created) + ",\"model\":\"" + model->Name() +
+                "\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"" + JsonEscape(tail) +
+                "\"},\"finish_reason\":null}]}\n\n";
+            SendAll(c, chunk);
+            decoded_so_far = full;
+          }
         }
         std::string done =
             "data: {\"id\":\"" + id + "\",\"object\":\"chat.completion.chunk\",\"created\":" +

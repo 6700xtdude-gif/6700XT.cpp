@@ -305,8 +305,13 @@ The port reproduces the Qwen `Split` regex for ASCII, including its backtracking
 the difference between 5/6 and 6/6). `scripts/build_tokenizer_txt.py` flattens `tokenizer.json` into
 `vocab.txt` / `merges.txt` / `specials.txt` so the engine needs no JSON parser.
 
-**Known gap:** non-ASCII letters and combining marks are not classified yet, so they fall through to the
-punctuation rule. All recorded vectors are ASCII; Unicode text is unverified.
+**Non-ASCII:** Unicode general-category tables (`L*`, `M*`, `N*`, White_Space) are generated into
+`src/core/unicode_class.h` by `scripts/gen_unicode_tables.py`, and the splitter works on codepoints.
+Oracle: **`18/20`** multilingual vectors exact (`specs/tokenizer_vectors_unicode.txt` — CJK, Cyrillic,
+Arabic, Devanagari, Greek, Hebrew, Thai, fullwidth, emoji). The two failures are **NFD input**
+(decomposed accents), because the port has no NFC normalizer; precomposed text is unaffected.
+Streaming deltas are now UTF-8 boundary-safe, so SSE frames never carry a split multi-byte sequence.
+
 
 
 ### M3.10 — Synthetic graph orchestration (`Observed` 2026-11-27)

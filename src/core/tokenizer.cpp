@@ -1,5 +1,7 @@
 #include "core/tokenizer.h"
 
+#include "core/unicode_class.h"
+
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -10,10 +12,53 @@ namespace {
 
 inline bool IsAsciiLetter(unsigned char c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'); }
 inline bool IsAsciiDigit(unsigned char c) { return c >= '0' && c <= '9'; }
-inline bool IsSpace(unsigned char c) {
-  return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f';
-}
 inline char Lower(char c) { return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c; }
+
+bool InRanges(const Range* r, size_t n, uint32_t cp) {
+  size_t lo = 0, hi = n;
+  while (lo < hi) {
+    size_t mid = lo + (hi - lo) / 2;
+    if (cp < r[mid].lo) hi = mid;
+    else if (cp > r[mid].hi) lo = mid + 1;
+    else return true;
+  }
+  return false;
+}
+
+bool IsLetterCp(uint32_t cp) {
+  return cp < 0x80 ? IsAsciiLetter(static_cast<unsigned char>(cp))
+                   : InRanges(kLetterRanges, kLetterRanges_count, cp);
+}
+bool IsMarkCp(uint32_t cp) {
+  return cp >= 0x80 && InRanges(kMarkRanges, kMarkRanges_count, cp);
+}
+bool IsNumberCp(uint32_t cp) {
+  return cp < 0x80 ? IsAsciiDigit(static_cast<unsigned char>(cp))
+                   : InRanges(kNumberRanges, kNumberRanges_count, cp);
+}
+bool IsSpaceCp(uint32_t cp) { return InRanges(kSpaceRanges, kSpaceRanges_count, cp); }
+
+size_t DecodeUtf8(const std::string& s, size_t i, uint32_t& cp) {
+  unsigned char c = static_cast<unsigned char>(s[i]);
+  if (c < 0x80) { cp = c; return 1; }
+  if ((c & 0xE0) == 0xC0 && i + 1 < s.size()) {
+    cp = ((c & 0x1Fu) << 6) | (static_cast<unsigned char>(s[i + 1]) & 0x3Fu);
+    return 2;
+  }
+  if ((c & 0xF0) == 0xE0 && i + 2 < s.size()) {
+    cp = ((c & 0x0Fu) << 12) | ((static_cast<unsigned char>(s[i + 1]) & 0x3Fu) << 6) |
+         (static_cast<unsigned char>(s[i + 2]) & 0x3Fu);
+    return 3;
+  }
+  if ((c & 0xF8) == 0xF0 && i + 3 < s.size()) {
+    cp = ((c & 0x07u) << 18) | ((static_cast<unsigned char>(s[i + 1]) & 0x3Fu) << 12) |
+         ((static_cast<unsigned char>(s[i + 2]) & 0x3Fu) << 6) |
+         (static_cast<unsigned char>(s[i + 3]) & 0x3Fu);
+    return 4;
+  }
+  cp = c;  // invalid byte: treat as a single codepoint
+  return 1;
+}
 
 bool StartsWithCi(const std::string& s, size_t pos, const char* lit) {
   size_t n = std::strlen(lit);
@@ -37,10 +82,15 @@ void AppendUtf8(std::string& out, uint32_t cp) {
   }
 }
 
+struct Cp {
+  uint32_t cp;
+  size_t off;
+  size_t len;
+};
+
 }  // namespace
 
 bool Tokenizer::Load(const std::string& dir, std::string& err) {
-  // GPT-2 byte -> unicode mapping.
   std::vector<int> bs;
   for (int b = '!'; b <= '~'; ++b) bs.push_back(b);
   for (int b = 0xA1; b <= 0xAC; ++b) bs.push_back(b);
@@ -110,11 +160,25 @@ bool Tokenizer::Load(const std::string& dir, std::string& err) {
 }
 
 std::vector<std::string> Tokenizer::SplitPieces(const std::string& s) const {
+  // Decode to codepoints once; all regex classes are then Unicode-correct.
+  std::vector<Cp> cps;
+  for (size_t i = 0; i < s.size();) {
+    uint32_t cp = 0;
+    size_t len = DecodeUtf8(s, i, cp);
+    cps.push_back({cp, i, len});
+    i += len;
+  }
+  const size_t n = cps.size();
+  auto piece = [&](size_t a, size_t b) {
+    size_t start = cps[a].off;
+    size_t end = (b < n) ? cps[b].off : s.size();
+    return s.substr(start, end - start);
+  };
+
   std::vector<std::string> out;
   size_t i = 0;
-  const size_t n = s.size();
   while (i < n) {
-    unsigned char c = static_cast<unsigned char>(s[i]);
+    const uint32_t c = cps[i].cp;
 
     // 1. (?i:'s|'t|'re|'ve|'m|'ll|'d)
     if (c == '\'') {
@@ -122,94 +186,87 @@ std::vector<std::string> Tokenizer::SplitPieces(const std::string& s) const {
       size_t best = 0;
       for (const char* f : kForms) {
         size_t len = std::strlen(f);
-        if (StartsWithCi(s, i, f)) best = std::max(best, len);
+        if (StartsWithCi(s, cps[i].off, f)) best = std::max(best, len);
       }
       if (best > 0) {
-        out.push_back(s.substr(i, best));
-        i += best;
+        out.push_back(s.substr(cps[i].off, best));
+        // advance past the consumed codepoints (all ASCII)
+        size_t target = cps[i].off + best;
+        while (i < n && cps[i].off < target) ++i;
         continue;
       }
     }
 
     // 2. [^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+
     {
-      size_t start = i;
       size_t j = i;
-      if (c != '\r' && c != '\n' && !IsAsciiLetter(c) && !IsAsciiDigit(c) && i + 1 < n &&
-          IsAsciiLetter(static_cast<unsigned char>(s[i + 1]))) {
-        j = i + 1;
-      }
-      if (IsAsciiLetter(static_cast<unsigned char>(s[j]))) {
-        while (j < n && IsAsciiLetter(static_cast<unsigned char>(s[j]))) ++j;
-        out.push_back(s.substr(start, j - start));
-        i = j;
+      const bool prefixable = (c != '\r' && c != '\n' && !IsLetterCp(c) && !IsNumberCp(c));
+      if (prefixable && i + 1 < n && IsLetterCp(cps[i + 1].cp)) j = i + 1;
+      if (IsLetterCp(cps[j].cp)) {
+        size_t k = j;
+        while (k < n && (IsLetterCp(cps[k].cp) || IsMarkCp(cps[k].cp))) ++k;
+        out.push_back(piece(i, k));
+        i = k;
         continue;
       }
     }
 
     // 3. \p{N}
-    if (IsAsciiDigit(c)) {
-      out.push_back(s.substr(i, 1));
+    if (IsNumberCp(c)) {
+      out.push_back(piece(i, i + 1));
       ++i;
       continue;
     }
 
     // 4. ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*
     {
-      size_t start = i;
       size_t j = i;
       if (c == ' ') j = i + 1;
       size_t run = j;
       while (run < n) {
-        unsigned char d = static_cast<unsigned char>(s[run]);
-        if (IsSpace(d) || IsAsciiLetter(d) || IsAsciiDigit(d)) break;
+        uint32_t d = cps[run].cp;
+        if (IsSpaceCp(d) || IsLetterCp(d) || IsMarkCp(d) || IsNumberCp(d)) break;
         ++run;
       }
       if (run > j) {
-        while (run < n && (s[run] == '\r' || s[run] == '\n')) ++run;
-        out.push_back(s.substr(start, run - start));
+        while (run < n && (cps[run].cp == '\r' || cps[run].cp == '\n')) ++run;
+        out.push_back(piece(i, run));
         i = run;
         continue;
       }
     }
 
-    // 5. \s*[\r\n]+  -- greedy \s* leaves at least one newline, so the match runs
-    // through the last newline in the whitespace run.
+    // 5. \s*[\r\n]+
     {
       size_t j = i;
-      size_t last_nl = std::string::npos;
-      while (j < n) {
-        unsigned char d = static_cast<unsigned char>(s[j]);
-        if (!IsSpace(d)) break;
-        if (d == '\r' || d == '\n') last_nl = j;
+      size_t last_nl = SIZE_MAX;
+      while (j < n && IsSpaceCp(cps[j].cp)) {
+        if (cps[j].cp == '\r' || cps[j].cp == '\n') last_nl = j;
         ++j;
       }
-      if (last_nl != std::string::npos) {
-        out.push_back(s.substr(i, last_nl - i + 1));
+      if (last_nl != SIZE_MAX) {
+        out.push_back(piece(i, last_nl + 1));
         i = last_nl + 1;
         continue;
       }
     }
 
-    // 6/7. \s+(?!\S)  then  \s+
-    if (IsSpace(c)) {
+    // 6/7. \s+(?!\S) then \s+ (backtracking: all but the last whitespace char)
+    if (IsSpaceCp(c)) {
       size_t j = i;
-      while (j < n && IsSpace(static_cast<unsigned char>(s[j]))) ++j;
-      // \s+(?!\S) backtracks: the run may only end where the next char is not \S
-      // (whitespace or end of input), so a run followed by text yields all but its
-      // last whitespace character.
+      while (j < n && IsSpaceCp(cps[j].cp)) ++j;
       if (j < n && (j - i) >= 2) {
-        out.push_back(s.substr(i, (j - i) - 1));
+        out.push_back(piece(i, j - 1));
         i = j - 1;
         continue;
       }
-      out.push_back(s.substr(i, j - i));
+      out.push_back(piece(i, j));
       i = j;
       continue;
     }
 
-    // Fallback: unknown byte (non-ASCII) - emit as its own piece.
-    out.push_back(s.substr(i, 1));
+    // No rule matched: emit this codepoint alone.
+    out.push_back(piece(i, i + 1));
     ++i;
   }
   return out;
@@ -246,7 +303,6 @@ std::vector<uint32_t> Tokenizer::EncodePiece(const std::string& piece) const {
 
 std::vector<uint32_t> Tokenizer::Encode(const std::string& text) const {
   std::vector<uint32_t> ids;
-  // Special tokens are matched first, like the HF AddedVocabulary.
   size_t i = 0;
   std::string plain;
   auto flush_plain = [&]() {
@@ -281,7 +337,6 @@ std::string Tokenizer::Decode(const std::vector<uint32_t>& ids) const {
   for (uint32_t id : ids) {
     if (id >= id_to_token_.size()) continue;
     const std::string& tok = id_to_token_[id];
-    // Walk the token as UTF-8 chars, mapping each back to its byte.
     size_t i = 0;
     while (i < tok.size()) {
       size_t len = 1;
