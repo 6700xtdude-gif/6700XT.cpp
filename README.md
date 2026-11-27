@@ -364,6 +364,59 @@ thread starts instead of reading `threads_.size()` while that vector is still gr
 
 ---
 
+## Corrections from adversarial review (`Observed` 2026-11-27)
+
+An independent review (`reports/CODE_REVIEW_2026-11-27.md`) found five issues. Three were
+fixed the same day; two remain open.
+
+### Fixed
+
+1. **PLE decode was broken.** `PleLayer::Forward` had no convolution history, so on a
+   one-token decode step three of the four dilated taps fell into the zero pad. The test had
+   only ever run a `T = 10` prefill, so it passed. `Forward` now carries a
+   `short_conv_state_len()` history across calls; `ResetState()` clears it.
+   `n22_ple_layer_test` gained the check that should have existed: **one-token decode steps
+   must reproduce the prefill**, now `rel_L2 0.000e+00` (bit-identical). A sentinel re-runs a
+   prefill without resetting and requires the result to *differ* (`1.58e-01`), so a stateless
+   implementation cannot pass the decode check by accident.
+2. **`key_proj` / `value_proj` used the wrong input width** — `hidden` where `ple_embed_dim`
+   was meant. Both are 2560 in this model, so the numbers were right by coincidence. Now
+   correct by construction, and the same fix removed a genuine out-of-bounds write to
+   `value_` (indexed with the `hc_hidden` stride into a `hidden`-strided buffer).
+3. **The accuracy gate forbade the spec's own store.** A single global
+   `rel_L2 < 0.10 && cos > 0.99` rejected `Q3_G32` experts at `1.81e-1`, so
+   `--expert-quant cold` exited 1 — the exact configuration decision D1 requires. Bands are
+   now per quant (`F32` exact, `Q8 < 0.02`, `Q4 < 0.12`, `Q3 < 0.25`), sized as "a broken
+   quantiser trips it, a known-good one does not".
+4. **The expert-skip exemption hid a real defect.** `n22_st_test` skipped every
+   `.mlp.experts.` oracle tensor, so 41 per-expert tensors went unchecked. Comparing them
+   against the stacked tensor's byte range found one corrupted: `down_proj.207` differed
+   from the hash-verified shard in **4,090 bytes** of a repeating `870709c0` dword. The
+   fixture was repaired from the shard and the test now slices instead of skipping —
+   **59/59 exact** on layer 3 (18 direct + 41 expert slices).
+
+Note the review's description of that corruption was partly wrong: the damage sits at
+offset `0x8bb` *inside* a page and spans a page boundary, not in an aligned page, so the
+implied page-overwrite mechanism is not the mechanism.
+
+### Still open
+
+- **QSA shader LDS is sized by literal.** `groupshared float s_scores[1024]`,
+  `s_buf[256]`, `s_iq[4 * 128]` are hardcoded in an audited file. `CheckInvariantI1` scans
+  it but its forbidden-token list only contains `{2560, 10240, 6144, 248320, 2764800}`, so
+  `1024` and `256` pass. Over `seq_len = 1024` the shader overruns.
+- **The sparse indexer has no coverage at all.** Every M2/M3 run uses `seq_len <= 64`
+  against `indexer_budget = 2048`, so the visibility mask is all ones in every test and the
+  top-K block selection never executes. M3's attention numbers describe dense attention
+  only.
+- **Packer role drift and half-layer stores.** `block_inject_weight` and
+  `shared_expert_gate` pack to `Q8_G32` where M2 validated `F32`; a single-shard pack
+  produces a structurally valid but incomplete layer (layer 3's store lacks all 512
+  `gate_up_proj`). `graph_model.cpp` uses `final_norm` on branch 0 where the global
+  `hyper_connection_mixer` belongs.
+
+---
+
 ## Milestone 4 — Real model map and safetensors reader (`Observed` 2026-11-27)
 
 Preflight only. No store build yet, and no benchmark numbers — the point of this stage is to replace
