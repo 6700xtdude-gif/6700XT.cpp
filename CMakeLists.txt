@@ -52,6 +52,7 @@ tm_shader(SH_M2_MOE    m2_moe_router  ${CMAKE_SOURCE_DIR}/shaders/m2_moe_router.
 # M3 Shaders
 tm_shader(SH_M3_Q4M4   m3_gemm_q4_m4  ${CMAKE_SOURCE_DIR}/shaders/m3_gemm_q4_m4.hlsl  main cs_6_6)
 tm_shader(SH_M3_Q8M2   m3_gemm_q8_m2  ${CMAKE_SOURCE_DIR}/shaders/m3_gemm_q8_m2.hlsl  main cs_6_6)
+tm_shader(SH_M3_Q8M2V2 m3_gemm_q8_m2_v2 ${CMAKE_SOURCE_DIR}/shaders/m3_gemm_q8_m2_v2.hlsl main cs_6_6)
 
 # M1 — Device lock, caps, WDDM residency, Wave32 proof
 add_executable(n22_probe src/probe/main.cpp ${SH_WAVE32} ${SH_WAVEDEF})
@@ -144,7 +145,7 @@ add_executable(n22_m34_m2_probe
   src/core/cpu_avx2_worker.cpp
   src/pack/n22_pack.cpp
   ${SH_M2_F32} ${SH_M2_Q8} ${SH_M2_Q4} ${SH_M2_Q3} ${SH_M2_SWIGLU}
-  ${SH_M2_NORMS} ${SH_M2_HC} ${SH_M2_GDN} ${SH_M2_QSA} ${SH_M2_MOE} ${SH_M3_Q4M4} ${SH_M3_Q8M2})
+  ${SH_M2_NORMS} ${SH_M2_HC} ${SH_M2_GDN} ${SH_M2_QSA} ${SH_M2_MOE} ${SH_M3_Q4M4} ${SH_M3_Q8M2} ${SH_M3_Q8M2V2})
 tm_dx12_target(n22_m34_m2_probe)
 target_compile_options(n22_m34_m2_probe PRIVATE /arch:AVX2)
 target_link_libraries(n22_m34_m2_probe PRIVATE bcrypt)

@@ -22,6 +22,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <filesystem>
@@ -94,7 +95,13 @@ int wmain(int argc, wchar_t** argv) {
   }
 
   fs::create_directories("test_data/verify");
-  constexpr uint32_t kHotGpu = 3;  // 3 GPU + 7 AVX2 split-plane, same as M3.1
+  // TM_HOT selects how many of the fixture's experts stay GPU-resident; the rest run
+  // on the AVX2 plane. Tier 1B holds ~2000 hot experts for the real model, so the
+  // realistic ratio is closer to 8 GPU / 2 CPU than the 3/7 canary default.
+  const uint32_t kHotGpu = [] {
+    const char* e = std::getenv("TM_HOT");
+    return e ? static_cast<uint32_t>(std::strtoul(e, nullptr, 10)) : 3u;
+  }();
   constexpr uint32_t kMaxSeq = 64;
 
   PackedLayerPackage pkg_gdn, pkg_qsa;
@@ -107,8 +114,10 @@ int wmain(int argc, wchar_t** argv) {
     return 1;
   }
 
-  std::vector<uint32_t> hot_gdn(l0_exps.begin(), l0_exps.begin() + kHotGpu);
-  std::vector<uint32_t> hot_qsa(l3_exps.begin(), l3_exps.begin() + kHotGpu);
+  const uint32_t hot_gdn_n = std::min<uint32_t>(kHotGpu, static_cast<uint32_t>(l0_exps.size()));
+  const uint32_t hot_qsa_n = std::min<uint32_t>(kHotGpu, static_cast<uint32_t>(l3_exps.size()));
+  std::vector<uint32_t> hot_gdn(l0_exps.begin(), l0_exps.begin() + hot_gdn_n);
+  std::vector<uint32_t> hot_qsa(l3_exps.begin(), l3_exps.begin() + hot_qsa_n);
   const std::vector<LayerType>& sched = sp.layer_types;
   constexpr uint32_t kMaxStreams = 4;
 
@@ -292,8 +301,9 @@ int wmain(int argc, wchar_t** argv) {
      << ", \"vram_dedicated_mib\": " << vram_ded
      << ", \"vram_shared_mib\": " << vram_sha
      << ", \"vram_under_10800_mib\": " << (vram_ded < 10800.0 ? "true" : "false") << "},\n"
-     << "  \"config\": {\"layers\": " << sched.size() << ", \"hot_gpu\": " << kHotGpu
-     << ", \"cpu_experts_per_tok\": " << (sp.num_experts_per_tok - kHotGpu)
+     << "  \"config\": {\"layers\": " << sched.size() << ", \"hot_gpu\": " << hot_gdn_n
+     << ", \"cpu_experts_per_tok\": "
+     << (hot_gdn_n < sp.num_experts_per_tok ? sp.num_experts_per_tok - hot_gdn_n : 0u)
      << ", \"warmup_rounds\": " << kWarm << ", \"measured_rounds\": " << kRounds << "},\n"
      << "  \"scaling\": [\n";
   for (size_t i = 0; i < results.size(); ++i) {

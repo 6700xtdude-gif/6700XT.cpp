@@ -139,24 +139,52 @@ s dense(L) -> [retire pending: wait experts + combine] -> s experts(L)
 .\build\n22_m34_m2_probe.exe reports\m3_4_m2_probe.json
 ```
 
-New `m3_gemm_q8_m2` shader (weights read once, two activation rows, 16.9 KiB LDS). Runs the two
-largest GDN dense projections (`in_proj_qkv` + `in_proj_z`, 42.5 MiB of Q8) tight-loop as two M=1
-passes vs one M=2 pass:
+New `m3_gemm_q8_m2` shader (weights read once, two activation rows, 16.9 KiB LDS), plus a `float4`
+LDS variant (`m3_gemm_q8_m2_v2`). Runs the two largest GDN dense projections (`in_proj_qkv` +
+`in_proj_z`, 42.5 MiB of Q8) as two M=1 passes vs one M=2 pass. **264 MiB MALL flush before every
+arm** — without it the 42.5 MiB working set sits in the 96 MB Infinity Cache and the probe reported
+`417 GB/s`, above the `384 GB/s` wire limit:
 
-| Path | ms/pair | ms/token | effective GB/s |
+| Path (MALL flushed) | ms/pair | ms/token | effective GB/s |
 | :--- | ---: | ---: | ---: |
-| M=1, two passes | `0.461` | `0.230` | `193.4` |
-| **M=2, one pass** | **`0.312`** | **`0.156`** | `142.7` |
-| **Per-token gain** | | **`1.48×`** | |
+| M=1, two passes | `0.255` | `0.127` | `349.8` |
+| M=2 v1 (scalar LDS) | `0.216` | `0.108` | `206.7` |
+| M=2 v2 (float4 LDS) | `0.212` | `0.106` | `210.5` |
+| **Per-token gain** | | **`1.20×`** | |
 
-- **Exact:** `2.98e-08` / `4.47e-08` max abs difference vs the M=1 results, so the two-row path is
-  arithmetic-neutral (same accumulation order per row).
-- **Not 2×:** halving weight traffic makes the kernel instruction-bound — effective bandwidth drops
-  `193.4 -> 142.7 GB/s`. `1.48×` is the honest ceiling for this tile shape, not the ideal `2×`.
-- **Consequence for `D2`:** only the dense portion batches, so `k=2` alone moves a split-plane token
-  from `177` to ~`137 ms` (dense `125.2 -> 84.6` + expert `51.9`), i.e. ~`7.3 tok/s`. It does **not**
-  reach `12`. `D2` needs the stack — hot experts in VRAM, the two-stream overlap, *and* `k=2`
-  verification — not any single lever.
+- **Exact:** `2.98e-08` / `4.47e-08` max abs difference vs the M=1 results; v2 matches v1 to
+  `4.47e-08`. Both two-row paths are arithmetic-neutral.
+- **`1.20×`, not `2×`:** halving weight traffic exposes LDS pressure — effective bandwidth falls
+  `349.8 -> 210.5 GB/s`.
+- **`float4` bought 2%, not 4×** (`206.7 -> 210.5`): the kernel is limited by LDS *bytes*, not LDS
+  *instructions*. Halving bytes needs fp16 activations, which would break the exactness gate.
+- **Correction:** an earlier unflushed run reported `1.48×`. That was a clock/cache artefact; the
+  flushed number supersedes it.
+- **Consequence for `D2`:** only the dense portion batches, so `k=2` alone takes a split-plane token
+  from `177` to ~`156 ms` (dense `125.2 -> 104` + expert `51.9`), i.e. ~`6.4 tok/s`. Not `12`.
+
+### M3.5 — Expert placement sweep (`Observed` 2026-11-27)
+
+`TM_HOT=<n>` selects how many of the fixture's 66 (GDN) / 41 (QSA) experts stay GPU-resident; the rest
+run on the AVX2 plane. Same 48-layer chain, same masks, all runs bit-identical to their own solo:
+
+| Hot experts (of 66) | N=1 single-stream | N=2 aggregate |
+| ---: | ---: | ---: |
+| 3 (canary default) | `5.49` | `15.01` |
+| 5 | `5.50` | `15.02` |
+| 7 | `6.09` | `16.40` |
+| 10 | `5.68` | `15.01` |
+| **66 (all present)** | **`16.78`** | `16.50` |
+
+- **Placement alone buys almost nothing** (`5.49 -> 5.68` for 3 -> 10 hot). The router spreads over all
+  66 present experts, so an arbitrary hot subset rarely captures the actual picks. Only *full*
+  residency changes the regime: `16.78 tok/s` single-stream.
+- **Interleave is what makes partial residency affordable** (`5.5 -> 15`), and it adds nothing once
+  everything is resident (`16.78 -> 16.50` aggregate).
+- **Design implication (`inferred`):** for the real model, residency must be **usage-ranked** (LRU by
+  observed routing frequency), not "first N experts". A larger VRAM hot set helps only to the extent it
+  covers the routed distribution.
+
 
 ### Fixed on the way: AVX2 worker-pool hang (`Observed`)
 

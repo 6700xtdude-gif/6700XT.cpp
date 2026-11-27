@@ -1,0 +1,13 @@
+{
+  "tool": "Taylormade n22_m33_interleave",
+  "timestamp_local": "2026-11-27T13:39:28",
+  "spec_sha256": "b902f63f9c600bd809652f73b71a61e3c90dfcfaea2d2d5011296c91e53f51cd",
+  "i5_preflight": {"host_uptime_min": 2873.18, "vram_dedicated_mib": 491.266, "vram_shared_mib": 1.76172, "vram_under_10800_mib": true},
+  "config": {"layers": 48, "hot_gpu": 10, "cpu_experts_per_tok": 0, "warmup_rounds": 2, "measured_rounds": 6},
+  "scaling": [
+    {"streams": 1, "ms_per_token": 176.152, "ms_per_round": 176.152, "tok_s_aggregate": 5.67692, "tok_s_per_stream": 5.67692, "deterministic": true},
+    {"streams": 2, "ms_per_token": 66.6221, "ms_per_round": 133.244, "tok_s_aggregate": 15.01, "tok_s_per_stream": 7.50502, "deterministic": true},
+    {"streams": 4, "ms_per_token": 66.0117, "ms_per_round": 264.047, "tok_s_aggregate": 15.1488, "tok_s_per_stream": 3.78721, "deterministic": true}
+  ],
+  "solo_hashes": ["33d0b5911c0273c33904b1606a71b26a4e627a4bd3d16a4801a9db49919e25a2", "826ab6cdb0362c26c637915c518a66ac3028ed614d140825bde0a261930d318b", "9c6124c1898a035d7bfc4a6590d8ffc58b89c46a268b7dca0b9a83dd7f0965d4", "04b8bf94265b3370d27f359d95f1e1e19adbd25a3e621fcf16838765b7a616d1"]
+}
