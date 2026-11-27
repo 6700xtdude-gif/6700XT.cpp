@@ -7,6 +7,12 @@
 // n-gram embedding to a key per branch and one shared value, gates the value by
 // the normalised key/query agreement, then adds a dilated depthwise convolution
 // so the injected features carry local lexical context.
+//
+// The convolution is dilate-by-ngram_size with a kernel of four taps, so it
+// reaches back (kernel - 1) * dilation = 9 positions. That history is stateful:
+// Forward() carries a conv state across calls, which is what makes one-token
+// decode match a full prefill. A stateless version silently drops three of the
+// four taps on every decode step.
 
 #pragma once
 
@@ -44,10 +50,16 @@ class PleLayer {
  public:
   bool Init(const PleLayerShape& shape, const PleLayerWeights& w, std::string& err);
 
-  // hidden_in  [t * hc_hidden]   widened residual
+  // Clears the convolution history. Call once at the start of a sequence.
+  void ResetState();
+
+  // hidden_in  [t * hc_hidden]      widened residual
   // embeddings [t * ple_embed_dim]
-  // out        [t * hc_hidden]   the PLE contribution, to be added to hidden_in
-  bool Forward(const float* hidden_in, const float* embeddings, uint32_t t, float* out) const;
+  // out        [t * hc_hidden]      the PLE contribution, added to hidden_in by
+  //                                 the caller
+  // Consumes and advances the convolution state, so t = 1 per call gives the
+  // same result as one call with t = N for the same tokens.
+  bool Forward(const float* hidden_in, const float* embeddings, uint32_t t, float* out);
 
   const std::vector<float>& LastGate() const { return gate_; }
   const PleLayerShape& Shape() const { return shape_; }
@@ -55,15 +67,19 @@ class PleLayer {
  private:
   PleLayerShape shape_;
   PleLayerWeights w_;
-  mutable std::vector<float> gate_;
+  std::vector<float> gate_;  // [t * hc_count]
 
-  // Scratch, sized once.
-  mutable std::vector<float> key_;      // [t * hc_hidden]
-  mutable std::vector<float> value_;    // [t * hidden]
-  mutable std::vector<float> qnorm_;    // [t * hc_hidden]
-  mutable std::vector<float> gated_;    // [t * hc_hidden]
-  mutable std::vector<float> gn_;       // [t * hc_hidden]
-  mutable std::vector<float> conv_;     // [t * hc_hidden]
+  // Convolution history: short_conv_state_len() rows of hc_hidden, oldest first.
+  std::vector<float> conv_state_;
+
+  // Scratch, grown on demand.
+  std::vector<float> key_;    // [t * hc_hidden]
+  std::vector<float> value_;  // [t * hidden]
+  std::vector<float> qnorm_;  // [t * hc_hidden]
+  std::vector<float> gated_;  // [t * hc_hidden]
+  std::vector<float> gn_;     // [t * hc_hidden]
+  std::vector<float> conv_;   // [t * hc_hidden]
+  std::vector<float> combined_;  // [(state_len + t) * hc_hidden]
 };
 
 }  // namespace tmade

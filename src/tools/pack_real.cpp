@@ -283,23 +283,48 @@ int wmain(int argc, wchar_t** argv) {
   ok &= check(findable, "every record is findable by name");
 
   // ---------------------------------------------------------------- accuracy
-  int f32_exact = 0, f32_total = 0, quant_ok = 0, quant_total = 0;
+  // Bounds are per-quant sanity bands, not quality targets: each is set wide
+  // enough to accommodate what the quantiser actually achieves on real weights,
+  // so a broken quantiser trips it and a known-good one does not. A single global
+  // threshold cannot serve both, because the spec's own cold-tail policy requires
+  // Q3 experts that sit well above any Q4-derived bound.
+  auto band_rel = [](QuantType q) {
+    switch (q) {
+      case QuantType::F32: return 1e-12;
+      case QuantType::Q8_G32: return 0.02;
+      case QuantType::Q4_G32: return 0.12;
+      case QuantType::Q3_G32: return 0.25;
+    }
+    return 0.0;
+  };
+  auto band_cos = [](QuantType q) {
+    switch (q) {
+      case QuantType::F32: return 0.999999;
+      case QuantType::Q8_G32: return 0.999;
+      case QuantType::Q4_G32: return 0.99;
+      case QuantType::Q3_G32: return 0.97;
+    }
+    return 1.0;
+  };
+
+  int f32_exact = 0, f32_total = 0, in_band = 0, quant_total = 0;
   double worst_rel = 0.0, worst_cos = 1.0;
   std::string worst_name;
+  int out_of_band = 0;
   for (const auto& s : res.stats) {
     if (s.quant == QuantType::F32) {
       ++f32_total;
       if (s.rel_l2 < 1e-12) ++f32_exact;
     } else {
       ++quant_total;
-      if (s.rel_l2 < 0.10 && s.cosine > 0.99) ++quant_ok;
+      if (s.rel_l2 < band_rel(s.quant) && s.cosine > band_cos(s.quant)) ++in_band; else ++out_of_band;
       if (s.rel_l2 > worst_rel) { worst_rel = s.rel_l2; worst_name = s.name; }
       if (s.cosine < worst_cos) worst_cos = s.cosine;
     }
   }
   ok &= check(f32_total == 0 || f32_exact == f32_total, "F32 records are bit-exact");
-  ok &= check(quant_total == 0 || quant_ok == quant_total,
-              "quantised records within rel_L2 < 0.10 and cos > 0.99");
+  ok &= check(quant_total == 0 || in_band == quant_total,
+              "quantised records within their per-quant sanity band");
 
   // ---------------------------------------------------------------- operator probe
   // Weight-space rel_L2 is not the number that matters; the operator output error

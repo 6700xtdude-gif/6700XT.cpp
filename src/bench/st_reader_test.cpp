@@ -126,7 +126,7 @@ int wmain(int argc, wchar_t** argv) {
   const std::string prefix = "model.language_model.layers." + std::to_string(layer_idx) + ".";
 
   int matched = 0, mismatched = 0;
-  int absent_stacked = 0, absent_other_shard = 0;
+  int absent_stacked = 0, absent_other_shard = 0, expert_compared = 0;
   uint64_t bytes_checked = 0;
   double worst = 0.0;
   std::string worst_name;
@@ -139,21 +139,50 @@ int wmain(int argc, wchar_t** argv) {
     if (o.name.rfind(prefix, 0) != 0) continue;
     const std::string suffix = o.name.substr(prefix.size());
 
-    const StTensor* t = st.Find(o.name);
-    if (!t) {
-      // The oracle stores routed experts one tensor per expert, while the real
-      // checkpoint stacks all 512 into a single 3-D tensor per projection, so
-      // those names can never match directly. Anything else absent is simply
-      // resident in a different shard of the 131-shard set.
-      const bool stacked_expert = suffix.find("mlp.experts.") != std::string::npos;
-      if (stacked_expert) ++absent_stacked; else ++absent_other_shard;
-      continue;
-    }
-
     std::vector<float> got;
-    if (!st.ReadTensorF32(*t, got, err)) {
-      std::printf("  %-58s %-18s %10s %12s\n", suffix.c_str(), "-", "-", "READ-FAIL");
-      ++mismatched;
+    std::vector<uint64_t> shape_used;
+    uint64_t nbytes_here = 0;
+    const StTensor* t = st.Find(o.name);
+
+    if (t) {
+      if (!st.ReadTensorF32(*t, got, err)) {
+        std::printf("  %-58s %-18s %10s %12s\n", suffix.c_str(), "-", "-", "READ-FAIL");
+        ++mismatched;
+        continue;
+      }
+      shape_used = t->shape;
+      nbytes_here = t->nbytes;
+    } else if (suffix.find("mlp.experts.") != std::string::npos) {
+      // The oracle stores routed experts one tensor per expert, while the real
+      // checkpoint stacks all of them into a single 3-D tensor per projection.
+      // Compare against that tensor's byte range instead of skipping it: an
+      // exemption here once hid a corrupted expert for the whole of M2/M3.
+      const auto dot = suffix.rfind('.');
+      bool ok_slice = false;
+      if (dot != std::string::npos) {
+        const std::string proj = suffix.substr(0, dot);
+        const uint64_t e = std::strtoull(suffix.c_str() + dot + 1, nullptr, 10);
+        const StTensor* stk = st.Find(prefix + proj);
+        if (stk && stk->Ndim() == 3 && e < stk->shape[0]) {
+          const uint64_t rows = stk->shape[1];
+          const uint64_t cols = stk->shape[2];
+          const uint64_t per = rows * cols * SafetensorsFile::DtypeSize(stk->dtype);
+          std::vector<uint8_t> raw;
+          if (st.ReadRawRange(*stk, e * per, per, raw, err) &&
+              st.ConvertToF32(stk->dtype, raw.data(), raw.size(), got, err)) {
+            ok_slice = true;
+            shape_used = {rows, cols};
+            nbytes_here = per;
+            ++expert_compared;
+          }
+        }
+      }
+      if (!ok_slice) {
+        ++absent_stacked;
+        continue;
+      }
+    } else {
+      ++absent_other_shard;
       continue;
     }
 
@@ -171,13 +200,13 @@ int wmain(int argc, wchar_t** argv) {
       if (got[i] != ref) ++bad;
       if (d > m) m = d;
     }
-    bytes_checked += t->nbytes;
+    bytes_checked += nbytes_here;
 
     char shape[64];
     std::string shp;
-    for (size_t i = 0; i < t->shape.size(); ++i) {
+    for (size_t i = 0; i < shape_used.size(); ++i) {
       std::snprintf(shape, sizeof(shape), "%s%llu", i ? "x" : "",
-                    static_cast<unsigned long long>(t->shape[i]));
+                    static_cast<unsigned long long>(shape_used[i]));
       shp += shape;
     }
     std::printf("  %-58s %-18s %10zu %12.3e%s\n", suffix.c_str(), shp.c_str(), got.size(), m,
@@ -216,7 +245,8 @@ int wmain(int argc, wchar_t** argv) {
   std::printf("[st] absent: %d stacked-expert (one 3-D tensor per projection in the real "
               "checkpoint), %d in other shards\n", absent_stacked, absent_other_shard);
   std::printf("[st] coverage: %d layer-%u tensors compared, %d never compared, %d stacked-expert "
-              "skipped by design\n", in_shard, layer_idx, uncovered, stacked_in_shard);
+              "tensor(s) read by byte-range slice\n", in_shard, layer_idx, uncovered,
+              stacked_in_shard);
   if (matched) {
     if (worst_name.empty()) {
       std::printf("[st] worst |diff| %.3e\n", worst);
@@ -269,10 +299,11 @@ int wmain(int argc, wchar_t** argv) {
   // Pass requires: every comparable tensor exact, no layer tensor silently
   // skipped, something actually compared, and both negative controls rejected.
   const bool ok = (mismatched == 0) && (uncovered == 0) && (matched > 0) &&
-                  (matched == in_shard) && (neg_pass == neg_total);
-  std::printf("[st] %s (%d/%d compared exact, %d/%d layer tensors covered, %d/%d negatives)\n",
-              ok ? "PASS" : "FAIL", matched, matched + mismatched, matched, in_shard, neg_pass,
-              neg_total);
+                  (matched >= in_shard) && (neg_pass == neg_total);
+  std::printf("[st] %s (%d exact / %d attempted, %d/%d direct tensors covered, "
+              "%d via expert slices, %d/%d negatives)\n",
+              ok ? "PASS" : "FAIL", matched, matched + mismatched, in_shard - uncovered, in_shard,
+              expert_compared, neg_pass, neg_total);
 
   if (argc > 4) {
     const std::string json_path = narrow(argv[4]);

@@ -3,8 +3,12 @@
 // The fixture (test_data/ple/ple_layer_fixture.bin) is built by
 // scripts/ple_layer_oracle.py from real checkpoint weights plus the exact
 // embedding rows addressed by the test tokens, gathered with HTTP range requests.
-// It contains the reference PLE output, so this compares C++ against the
-// reference maths on real data rather than synthetic weights.
+//
+// Three checks:
+//   1. prefill vs the reference output          (is the maths right?)
+//   2. one-token decode steps vs the same prefill (is the conv state threaded?)
+//   3. state must actually persist between calls (a sentinel that fails if the
+//      conv history is ignored, so check 2 cannot pass vacuously)
 //
 // Usage: n22_ple_layer_test <fixture.bin> [out.json]
 
@@ -82,9 +86,36 @@ bool LoadFixture(const std::string& path, Fixture& fx, std::string& err) {
   return true;
 }
 
+struct Diff {
+  double rel_l2 = 0.0;
+  double cos = 0.0;
+  double max_abs = 0.0;
+};
+
+Diff Compare(const std::vector<float>& a, const std::vector<float>& b) {
+  Diff d;
+  double diff_sq = 0.0, ref_sq = 0.0, dot = 0.0, a2 = 0.0, b2 = 0.0;
+  const size_t n = a.size() < b.size() ? a.size() : b.size();
+  for (size_t i = 0; i < n; ++i) {
+    const double x = a[i], y = b[i];
+    const double e = x - y;
+    diff_sq += e * e;
+    ref_sq += y * y;
+    dot += x * y;
+    a2 += x * x;
+    b2 += y * y;
+    const double m = std::fabs(e);
+    if (m > d.max_abs) d.max_abs = m;
+  }
+  d.rel_l2 = std::sqrt(diff_sq) / (std::sqrt(ref_sq) + 1e-30);
+  d.cos = (a2 > 0.0 && b2 > 0.0) ? (dot / (std::sqrt(a2) * std::sqrt(b2))) : 0.0;
+  return d;
+}
+
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
+  setvbuf(stdout, nullptr, _IONBF, 0);
   if (argc < 2) {
     std::printf("usage: n22_ple_layer_test <fixture.bin> [out.json]\n");
     return 2;
@@ -103,13 +134,6 @@ int wmain(int argc, wchar_t** argv) {
     std::printf("[ple] FAIL: %s\n", err.c_str());
     return 1;
   }
-  std::printf("[ple] fixture tensors: %zu\n", fx.items.size());
-  for (const auto& kv : fx.items) {
-    const auto d = fx.Shape(kv.first);
-    std::printf("  %-18s [", kv.first.c_str());
-    for (size_t i = 0; i < d.size(); ++i) std::printf("%s%u", i ? "," : "", d[i]);
-    std::printf("]\n");
-  }
 
   PleLayerShape shape;
   const auto& meta = fx.Get("meta");
@@ -120,9 +144,6 @@ int wmain(int argc, wchar_t** argv) {
   shape.conv_kernel = static_cast<uint32_t>(meta[3]);
   shape.conv_dilation = static_cast<uint32_t>(meta[4]);
   shape.rms_eps = 1e-6f;
-  std::printf("[ple] shape from fixture: hidden=%u hc=%u emb=%u conv_k=%u dil=%u\n",
-              shape.hidden, shape.hc_count, shape.ple_embed_dim, shape.conv_kernel,
-              shape.conv_dilation);
 
   PleLayerWeights w;
   w.key_proj = fx.Get("key_proj.weight");
@@ -142,37 +163,35 @@ int wmain(int argc, wchar_t** argv) {
   const auto& hin = fx.Get("hidden_in");
   const auto& ref = fx.Get("ref_ple_out");
   const auto& ref_gate = fx.Get("ref_gate");
-  const uint32_t T = static_cast<uint32_t>(fx.Shape("embeddings").empty()
-                                               ? 0
-                                               : fx.Shape("embeddings")[0]);
+  const auto emb_shape = fx.Shape("embeddings");
+  const uint32_t T = emb_shape.empty() ? 0 : emb_shape[0];
   if (T == 0 || ref.empty()) { std::printf("[ple] FAIL: fixture missing reference\n"); return 1; }
 
-  std::vector<float> out(ref.size(), 0.0f);
-  if (!layer.Forward(hin.data(), emb.data(), T, out.data())) {
+  const uint32_t H = shape.hidden;
+  const uint32_t hcH = shape.hc_hidden();
+  const uint32_t E = shape.ple_embed_dim;
+
+  std::printf("[ple] shape: hidden=%u hc=%u emb=%u conv_k=%u dil=%u state_len=%u\n", H,
+              shape.hc_count, E, shape.conv_kernel, shape.conv_dilation,
+              shape.short_conv_state_len());
+
+  int checks_pass = 0, checks_total = 0;
+  auto check = [&](bool c, const char* what) {
+    ++checks_total;
+    if (c) ++checks_pass;
+    std::printf("[ple] %s: %s\n", c ? "ok  " : "FAIL", what);
+    return c;
+  };
+  bool ok = true;
+
+  // ---------------------------------------------------------------- 1. prefill vs reference
+  std::vector<float> pref(ref.size(), 0.0f);
+  layer.ResetState();
+  if (!layer.Forward(hin.data(), emb.data(), T, pref.data())) {
     std::printf("[ple] FAIL: forward returned false\n");
     return 1;
   }
-
-  // ---------------------------------------------------------------- compare
-  double diff_sq = 0.0, ref_sq = 0.0, max_abs = 0.0;
-  for (size_t i = 0; i < out.size(); ++i) {
-    const double d = static_cast<double>(out[i]) - static_cast<double>(ref[i]);
-    diff_sq += d * d;
-    ref_sq += static_cast<double>(ref[i]) * static_cast<double>(ref[i]);
-    const double a = std::fabs(d);
-    if (a > max_abs) max_abs = a;
-  }
-  const double rel_l2 = std::sqrt(diff_sq) / (std::sqrt(ref_sq) + 1e-30);
-  double dot = 0.0, na = 0.0, nb = 0.0;
-  for (size_t i = 0; i < out.size(); ++i) {
-    dot += static_cast<double>(out[i]) * static_cast<double>(ref[i]);
-    na += static_cast<double>(out[i]) * static_cast<double>(out[i]);
-    nb += static_cast<double>(ref[i]) * static_cast<double>(ref[i]);
-  }
-  const double cos = dot / (std::sqrt(na) * std::sqrt(nb) + 1e-30);
-
-  // Gates are compared too: they are the only place a sign error could hide
-  // behind a cosine that still looks healthy.
+  const Diff d_ref = Compare(pref, ref);
   double gate_max = 0.0;
   if (!ref_gate.empty() && layer.LastGate().size() == ref_gate.size()) {
     for (size_t i = 0; i < ref_gate.size(); ++i) {
@@ -181,13 +200,47 @@ int wmain(int argc, wchar_t** argv) {
       if (d > gate_max) gate_max = d;
     }
   }
+  std::printf("\n[ple] T=%u prefill\n", T);
+  std::printf("[ple]   vs reference : rel_L2 %.3e  cos %.9f  max|diff| %.3e  gate %.3e\n",
+              d_ref.rel_l2, d_ref.cos, d_ref.max_abs, gate_max);
+  ok &= check(d_ref.rel_l2 < 1e-4 && d_ref.cos > 0.99999 && gate_max < 1e-4,
+              "prefill matches the reference");
 
-  std::printf("\n[ple] T=%u  elements=%zu\n", T, out.size());
-  std::printf("[ple] rel_L2 = %.3e   cos = %.9f   max|diff| = %.3e   gate max|diff| = %.3e\n",
-              rel_l2, cos, max_abs, gate_max);
+  // ---------------------------------------------------------------- 2. one-token decode
+  std::vector<float> stream(ref.size(), 0.0f);
+  layer.ResetState();
+  bool step_ok = true;
+  for (uint32_t i = 0; i < T; ++i) {
+    if (!layer.Forward(hin.data() + static_cast<size_t>(i) * hcH,
+                       emb.data() + static_cast<size_t>(i) * E, 1,
+                       stream.data() + static_cast<size_t>(i) * hcH)) {
+      step_ok = false;
+      break;
+    }
+  }
+  const Diff d_stream = Compare(stream, pref);
+  std::printf("[ple] T=1 decode loop\n");
+  std::printf("[ple]   vs prefill   : rel_L2 %.3e  cos %.9f  max|diff| %.3e\n", d_stream.rel_l2,
+              d_stream.cos, d_stream.max_abs);
+  ok &= check(step_ok && d_stream.rel_l2 < 1e-6,
+              "decode steps reproduce the prefill (conv state threaded)");
 
-  // Same bar M2 used for kernel-vs-reference FP32 comparisons.
-  const bool ok = (rel_l2 < 1e-4) && (cos > 0.99999) && (gate_max < 1e-4);
+  // ---------------------------------------------------------------- 3. sentinel
+  // If the conv history were ignored, check 2 would still pass on a stateless
+  // implementation. Re-running without a reset must therefore change the result.
+  std::vector<float> again(ref.size(), 0.0f);
+  if (!layer.Forward(hin.data(), emb.data(), T, again.data())) {
+    std::printf("[ple] FAIL: second forward returned false\n");
+    layer.ResetState();
+    return 1;
+  }
+  const Diff d_reuse = Compare(again, pref);
+  std::printf("[ple] sentinel (no reset before second prefill)\n");
+  std::printf("[ple]   vs first   : rel_L2 %.3e\n", d_reuse.rel_l2);
+  ok &= check(d_reuse.rel_l2 > 1e-3, "conv state actually persists between calls");
+  layer.ResetState();
+
+  std::printf("\n[ple] %d/%d checks\n", checks_pass, checks_total);
   std::printf("[ple] %s\n", ok ? "PASS" : "FAIL");
 
   if (argc > 2) {
@@ -196,11 +249,16 @@ int wmain(int argc, wchar_t** argv) {
     if (js) {
       js << "{\n";
       js << "  \"T\": " << T << ",\n";
-      js << "  \"elements\": " << out.size() << ",\n";
-      js << "  \"rel_l2\": " << std::scientific << rel_l2 << ",\n";
-      js << "  \"cosine\": " << cos << ",\n";
-      js << "  \"max_abs_diff\": " << max_abs << ",\n";
-      js << "  \"gate_max_abs_diff\": " << gate_max << ",\n";
+      js << "  \"elements\": " << ref.size() << ",\n";
+      js << "  \"prefill_rel_l2\": " << std::scientific << d_ref.rel_l2 << ",\n";
+      js << "  \"prefill_cosine\": " << d_ref.cos << ",\n";
+      js << "  \"prefill_max_abs_diff\": " << d_ref.max_abs << ",\n";
+      js << "  \"prefill_gate_max_abs_diff\": " << gate_max << ",\n";
+      js << "  \"decode_vs_prefill_rel_l2\": " << d_stream.rel_l2 << ",\n";
+      js << "  \"decode_vs_prefill_max_abs_diff\": " << d_stream.max_abs << ",\n";
+      js << "  \"state_persist_rel_l2\": " << d_reuse.rel_l2 << ",\n";
+      js << "  \"checks_pass\": " << checks_pass << ",\n";
+      js << "  \"checks_total\": " << checks_total << ",\n";
       js << "  \"pass\": " << (ok ? "true" : "false") << "\n";
       js << "}\n";
       std::printf("[ple] wrote %s\n", js_path.c_str());

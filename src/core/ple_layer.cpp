@@ -1,7 +1,9 @@
 #include "core/ple_layer.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 
 namespace tmade {
 namespace {
@@ -17,13 +19,33 @@ void Gemv(const float* w, const float* x, uint32_t out_features, uint32_t in_fea
   }
 }
 
+// Grouped RMSNorm: runs of `group` elements normalised independently, with the
+// (1 + w) output scaling the reference uses (weights are stored zero-initialised,
+// so the effective scale starts at 1).
+inline void RmsNormGroup(const float* src, const float* w, float* dst, uint32_t count,
+                         uint32_t group, float eps) {
+  for (uint32_t base = 0; base < count; base += group) {
+    float ss = 0.0f;
+    for (uint32_t d = 0; d < group; ++d) {
+      const float v = src[base + d];
+      ss += v * v;
+    }
+    const float inv = 1.0f / std::sqrt(ss / static_cast<float>(group) + eps);
+    for (uint32_t d = 0; d < group; ++d) {
+      dst[base + d] = src[base + d] * inv * (1.0f + w[base + d]);
+    }
+  }
+}
+
+inline float Silu(float v) { return v / (1.0f + std::exp(-v)); }
+
 }  // namespace
 
 bool PleLayer::Init(const PleLayerShape& shape, const PleLayerWeights& w, std::string& err) {
   shape_ = shape;
   w_ = w;
   if (shape_.hidden == 0 || shape_.hc_count == 0 || shape_.ple_embed_dim == 0 ||
-      shape_.conv_kernel == 0 || shape_.conv_dilation == 0 || shape_.rms_eps <= 0.0f) {
+      shape_.conv_kernel < 1 || shape_.conv_dilation < 1 || shape_.rms_eps <= 0.0f) {
     err = "PleLayerShape is incomplete; load it from MODEL_SPEC.json";
     return false;
   }
@@ -39,13 +61,22 @@ bool PleLayer::Init(const PleLayerShape& shape, const PleLayerWeights& w, std::s
   if (w_.norm_query.size() != hcH) { err = "norm_query size mismatch"; return false; }
   if (w_.norm_conv.size() != hcH) { err = "norm_conv size mismatch"; return false; }
   if (w_.conv1d.size() != hcH * shape_.conv_kernel) { err = "conv1d size mismatch"; return false; }
+
+  conv_state_.assign(static_cast<size_t>(shape_.short_conv_state_len()) * hcH, 0.0f);
   return true;
 }
 
-bool PleLayer::Forward(const float* hidden_in, const float* embeddings, uint32_t t, float* out) const {
+void PleLayer::ResetState() {
+  std::fill(conv_state_.begin(), conv_state_.end(), 0.0f);
+}
+
+bool PleLayer::Forward(const float* hidden_in, const float* embeddings, uint32_t t, float* out) {
+  if (t == 0) return true;
+
   const uint32_t H = shape_.hidden;
   const uint32_t hc = shape_.hc_count;
   const uint32_t hcH = shape_.hc_hidden();
+  const uint32_t E = shape_.ple_embed_dim;  // embedding width, not hidden
   const uint32_t K = shape_.conv_kernel;
   const uint32_t dil = shape_.conv_dilation;
   const uint32_t pad = shape_.short_conv_state_len();
@@ -60,88 +91,65 @@ bool PleLayer::Forward(const float* hidden_in, const float* embeddings, uint32_t
   conv_.assign(static_cast<size_t>(t) * hcH, 0.0f);
   gate_.assign(static_cast<size_t>(t) * hc, 0.0f);
 
-  // key = key_proj @ emb ; value = value_proj @ emb
   for (uint32_t i = 0; i < t; ++i) {
-    Gemv(w_.key_proj.data(), embeddings + static_cast<size_t>(i) * H, hcH, H,
-         key_.data() + static_cast<size_t>(i) * hcH);
-    Gemv(w_.value_proj.data(), embeddings + static_cast<size_t>(i) * H, H, H,
-         value_.data() + static_cast<size_t>(i) * H);
-  }
-
-  // Grouped RMSNorm in place, then gate, then value scaling.
-  for (uint32_t i = 0; i < t; ++i) {
+    const float* emb_i = embeddings + static_cast<size_t>(i) * E;
     const size_t bas = static_cast<size_t>(i) * hcH;
-    // norm_key over key_
-    for (uint32_t g = 0; g < hcH; g += H) {
-      float ss = 0.0f;
-      for (uint32_t d = 0; d < H; ++d) {
-        const float v = key_[bas + g + d];
-        ss += v * v;
-      }
-      const float inv = 1.0f / std::sqrt(ss / static_cast<float>(H) + eps);
-      for (uint32_t d = 0; d < H; ++d) {
-        key_[bas + g + d] = key_[bas + g + d] * inv * (1.0f + w_.norm_key[g + d]);
-      }
-    }
-    // norm_query over the incoming widened residual
-    for (uint32_t g = 0; g < hcH; g += H) {
-      float ss = 0.0f;
-      for (uint32_t d = 0; d < H; ++d) {
-        const float v = hidden_in[bas + g + d];
-        ss += v * v;
-      }
-      const float inv = 1.0f / std::sqrt(ss / static_cast<float>(H) + eps);
-      for (uint32_t d = 0; d < H; ++d) {
-        qnorm_[bas + g + d] = hidden_in[bas + g + d] * inv * (1.0f + w_.norm_query[g + d]);
-      }
-    }
-    // per-branch gate
+
+    // key = key_proj @ emb (E -> hcH) ; value = value_proj @ emb (E -> H)
+    Gemv(w_.key_proj.data(), emb_i, hcH, E, key_.data() + bas);
+    Gemv(w_.value_proj.data(), emb_i, H, E, value_.data() + static_cast<size_t>(i) * H);
+
+    RmsNormGroup(key_.data() + bas, w_.norm_key.data(), key_.data() + bas, hcH, H, eps);
+    RmsNormGroup(hidden_in + bas, w_.norm_query.data(), qnorm_.data() + bas, hcH, H, eps);
+
     for (uint32_t b = 0; b < hc; ++b) {
+      const size_t off = bas + static_cast<size_t>(b) * H;
       float dot = 0.0f;
-      for (uint32_t d = 0; d < H; ++d) {
-        dot += key_[bas + b * H + d] * qnorm_[bas + b * H + d];
-      }
+      for (uint32_t d = 0; d < H; ++d) dot += key_[off + d] * qnorm_[off + d];
+
       float g = dot * inv_sqrt_h;
-      // |g| clamped away from zero, then signed sqrt -- matches the reference.
       float mag = std::fabs(g);
       if (mag < 1e-6f) mag = 1e-6f;
       const float s = std::sqrt(mag) * (g < 0.0f ? -1.0f : 1.0f);
       gate_[static_cast<size_t>(i) * hc + b] = s;
+
       const float sig = 1.0f / (1.0f + std::exp(-s));
       for (uint32_t d = 0; d < H; ++d) {
-        gated_[bas + b * H + d] = sig * value_[static_cast<size_t>(i) * H + d];
+        gated_[off + d] = sig * value_[static_cast<size_t>(i) * H + d];
       }
     }
-    // norm_conv over the flattened gated value -> gn_
-    for (uint32_t g = 0; g < hcH; g += H) {
-      float ss = 0.0f;
-      for (uint32_t d = 0; d < H; ++d) {
-        const float v = gated_[bas + g + d];
-        ss += v * v;
-      }
-      const float inv = 1.0f / std::sqrt(ss / static_cast<float>(H) + eps);
-      for (uint32_t d = 0; d < H; ++d) {
-        gn_[bas + g + d] = gated_[bas + g + d] * inv * (1.0f + w_.norm_conv[g + d]);
-      }
-    }
+    RmsNormGroup(gated_.data() + bas, w_.norm_conv.data(), gn_.data() + bas, hcH, H, eps);
   }
 
-  // Depthwise dilated conv with left zero padding, then SiLU.
+  // Depthwise dilated conv over the state history followed by the new positions.
+  combined_.assign(static_cast<size_t>(pad + t) * hcH, 0.0f);
+  if (pad) {
+    std::memcpy(combined_.data(), conv_state_.data(), static_cast<size_t>(pad) * hcH * sizeof(float));
+  }
+  std::memcpy(combined_.data() + static_cast<size_t>(pad) * hcH, gn_.data(),
+              static_cast<size_t>(t) * hcH * sizeof(float));
+
   for (uint32_t i = 0; i < t; ++i) {
     for (uint32_t ch = 0; ch < hcH; ++ch) {
       float acc = 0.0f;
       for (uint32_t k = 0; k < K; ++k) {
-        const int64_t src = static_cast<int64_t>(i) - static_cast<int64_t>(pad) +
-                            static_cast<int64_t>(k * dil);
-        if (src < 0 || src >= static_cast<int64_t>(t)) continue;  // left pad is zero
-        acc += w_.conv1d[static_cast<size_t>(ch) * K + k] * gn_[static_cast<size_t>(src) * hcH + ch];
+        // New position i sits at combined[pad + i]; tap k reaches back
+        // (K-1-k)*dil steps, which is combined[i + k*dil].
+        acc += w_.conv1d[static_cast<size_t>(ch) * K + k] * combined_[static_cast<size_t>(i + k * dil) * hcH + ch];
       }
-      conv_[static_cast<size_t>(i) * hcH + ch] = acc * (1.0f / (1.0f + std::exp(-acc)));
+      conv_[static_cast<size_t>(i) * hcH + ch] = Silu(acc);
     }
   }
 
   for (size_t idx = 0; idx < static_cast<size_t>(t) * hcH; ++idx) {
     out[idx] = gated_[idx] + conv_[idx];
+  }
+
+  // Advance the history to the last `pad` rows of the combined stream.
+  if (pad) {
+    std::memcpy(conv_state_.data(),
+                combined_.data() + static_cast<size_t>(t) * hcH,
+                static_cast<size_t>(pad) * hcH * sizeof(float));
   }
   return true;
 }

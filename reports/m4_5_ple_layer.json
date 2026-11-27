@@ -1,9 +1,14 @@
 {
   "T": 10,
   "elements": 102400,
-  "rel_l2": 7.696113e-07,
-  "cosine": 1.000000e+00,
-  "max_abs_diff": 3.576279e-07,
-  "gate_max_abs_diff": 2.026558e-06,
+  "prefill_rel_l2": 7.692447e-07,
+  "prefill_cosine": 1.000000e+00,
+  "prefill_max_abs_diff": 3.427267e-07,
+  "prefill_gate_max_abs_diff": 2.026558e-06,
+  "decode_vs_prefill_rel_l2": 0.000000e+00,
+  "decode_vs_prefill_max_abs_diff": 0.000000e+00,
+  "state_persist_rel_l2": 1.579193e-01,
+  "checks_pass": 3,
+  "checks_total": 3,
   "pass": true
 }
