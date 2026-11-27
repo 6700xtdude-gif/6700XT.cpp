@@ -24,18 +24,30 @@ function(tm_shader out_var name src entry profile)
 endfunction()
 
 function(tm_dx12_target tgt)
-  target_include_directories(${tgt} PRIVATE ${TM_GEN})
+  target_include_directories(${tgt} PRIVATE ${TM_GEN} ${CMAKE_SOURCE_DIR}/src)
   target_compile_definitions(${tgt} PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
   target_compile_options(${tgt} PRIVATE /W4 /permissive- /utf-8 /EHsc)
   target_link_libraries(${tgt} PRIVATE d3d12 dxgi dxguid)
 endfunction()
 
-# Shaders
+# M1 Shaders
 tm_shader(SH_WAVE32  wave_probe32       ${CMAKE_SOURCE_DIR}/shaders/wave_probe.hlsl main cs_6_6 -DFORCE_WAVE32=1)
 tm_shader(SH_WAVEDEF wave_probe_default ${CMAKE_SOURCE_DIR}/shaders/wave_probe.hlsl main cs_6_6)
 tm_shader(SH_FILL    fill_u32           ${CMAKE_SOURCE_DIR}/shaders/fill_u32.hlsl   main cs_6_6)
 tm_shader(SH_CACHEBW cache_bw           ${CMAKE_SOURCE_DIR}/shaders/cache_bw.hlsl   main cs_6_6)
 tm_shader(SH_Q4GEMV  q4_gemv            ${CMAKE_SOURCE_DIR}/shaders/q4_gemv.hlsl    main cs_6_6)
+
+# M2 Shaders (100% shape-agnostic per SPEC-002 Invariant I1 & I9)
+tm_shader(SH_M2_F32    m2_gemv_f32    ${CMAKE_SOURCE_DIR}/shaders/m2_gemv_f32.hlsl    main cs_6_6)
+tm_shader(SH_M2_Q8     m2_gemv_q8     ${CMAKE_SOURCE_DIR}/shaders/m2_gemv_q8.hlsl     main cs_6_6)
+tm_shader(SH_M2_Q4     m2_gemv_q4     ${CMAKE_SOURCE_DIR}/shaders/m2_gemv_q4.hlsl     main cs_6_6)
+tm_shader(SH_M2_Q3     m2_gemv_q3     ${CMAKE_SOURCE_DIR}/shaders/m2_gemv_q3.hlsl     main cs_6_6)
+tm_shader(SH_M2_SWIGLU m2_swiglu      ${CMAKE_SOURCE_DIR}/shaders/m2_swiglu.hlsl      main cs_6_6)
+tm_shader(SH_M2_NORMS  m2_norms       ${CMAKE_SOURCE_DIR}/shaders/m2_norms.hlsl       main cs_6_6)
+tm_shader(SH_M2_HC     m2_hc_residual ${CMAKE_SOURCE_DIR}/shaders/m2_hc_residual.hlsl main cs_6_6)
+tm_shader(SH_M2_GDN    m2_gdn_decode  ${CMAKE_SOURCE_DIR}/shaders/m2_gdn_decode.hlsl  main cs_6_6)
+tm_shader(SH_M2_QSA    m2_qsa_attn    ${CMAKE_SOURCE_DIR}/shaders/m2_qsa_attn.hlsl    main cs_6_6)
+tm_shader(SH_M2_MOE    m2_moe_router  ${CMAKE_SOURCE_DIR}/shaders/m2_moe_router.hlsl  main cs_6_6)
 
 # M1.1 — Device lock, caps, WDDM residency, Wave32 proof
 add_executable(n22_probe src/probe/main.cpp ${SH_WAVE32} ${SH_WAVEDEF})
@@ -62,6 +74,17 @@ if(EXISTS "${DSTORAGE_DIR}/include/dstorage.h")
       "${DSTORAGE_DIR}/bin/x64/dstoragecore.dll"
       "$<TARGET_FILE_DIR:n22_m14_io>"
     COMMENT "Stage DirectStorage x64 runtime DLLs")
-else()
-  message(STATUS "DirectStorage SDK not staged in packages/DirectStorage; skipping n22_m14_io")
 endif()
+
+# M2 — Hybrid Layer Equivalence + K2 Split-Plane Benchmark
+add_executable(n22_m2_verify
+  src/bench/m2_layer_verify.cpp
+  src/core/model_spec.cpp
+  src/core/dx12_context.cpp
+  src/core/cpu_avx2_worker.cpp
+  src/pack/n22_pack.cpp
+  ${SH_M2_F32} ${SH_M2_Q8} ${SH_M2_Q4} ${SH_M2_Q3} ${SH_M2_SWIGLU}
+  ${SH_M2_NORMS} ${SH_M2_HC} ${SH_M2_GDN} ${SH_M2_QSA} ${SH_M2_MOE})
+tm_dx12_target(n22_m2_verify)
+target_compile_options(n22_m2_verify PRIVATE /arch:AVX2)
+target_link_libraries(n22_m2_verify PRIVATE bcrypt)
