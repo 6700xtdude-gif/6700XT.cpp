@@ -1,6 +1,6 @@
 # SPEC 002 — Project 6700XT Taylormade (Clean-Slate RDNA 2 Inference Engine)
 
-**Status:** DRAFT — awaiting `6700XT` approval to exit Milestone 1 and enter Milestone 2.
+**Status:** APPROVED by `6700XT` (`2026-11-26`) — Milestone 1 exited (`4/4` PASS); Decisions `D1` (Option B: `Q4_G32` Hot/Warm + `Q3_G32` Cold Tail) and `D2` (`>= 12.0 tok/s` floor on `Qwen3.8-Flash-Next`) locked. Paused prior to Milestone 2 for Thanksgiving.
 **Date:** 2026-11-26
 **Absorbs & Supersedes:** [SPEC-001-qwen38-port.md](SPEC-001-qwen38-port.md) (`I1`–`I8`, Qwen 3.8-Flash-Next byte ledger, and kill criteria).
 **Implementation Repo:** `C:\Users\6700XT\.gemini\antigravity\scratch\Taylormade`
@@ -123,12 +123,12 @@ Every runnable model milestone passes the crew's 3-Gate yardstick at `seed = 670
 
 ---
 
-## 8. Decisions for `6700XT` Before Entering M2
+## 8. Locked Architecture Decisions (`Approved` by `6700XT` on `2026-11-26`)
 
-1. **D1 — Cold-Tail Expert Policy on 64 GB RAM:**
-   - *Option A (Pure `Q4_G32` everywhere):* `75.3%` of experts in VRAM+RAM, `24.7%` cold tail streamed from Dual-NVMe at `4.65 GB/s` with router lookahead.
-   - *Option B (Mixed `Q4_G32` Hot/Warm + `Q3_G32` Cold Tail):* **100% of all 24,576 experts fit in VRAM + 64 GB RAM**, leaving *only* the zero-bandwidth PLE N-gram table on NVMe (`~0` SSD wait during generation).
-2. **D2 — Minimum Viable Throughput Bar on `Qwen3.8-Flash-Next`:** Set the go/no-go floor before M4 (recommended floor: **`>= 12.0 tok/s` sustained decode** with `pi` tool-calling intact— ~3× faster than PROMETHEVS DeepSeek-V4.1's `4.27 tok/s`).
+1. **D1 — Cold-Tail Expert Policy on 64 GB RAM: LOCKED -> Option B (`Q4_G32` Hot/Warm + `Q3_G32` Cold Tail).**
+   - **100% of all 24,576 routed experts fit inside `VRAM + 64 GB DDR4`**, leaving *only* the zero-bandwidth 128-shard PLE N-gram table + `embed_tokens` on Dual-NVMe (`~0` SSD expert wait during generation).
+   - *(Option A — pure `Q4_G32` with 24.7% cold-tail Dual-NVMe streaming @ `4.65 GB/s` — remains supported by the `.n22` loader for larger future models exceeding 64 GB RAM.)*
+2. **D2 — Minimum Viable Throughput Bar on `Qwen3.8-Flash-Next`: LOCKED -> `>= 12.0 tok/s` sustained decode** with `pi` Gate 3 tool-calling intact (`3/3` `SMOKE_TEST_SUITE.md` pass at `seed = 6700`).
 
 ---
 
