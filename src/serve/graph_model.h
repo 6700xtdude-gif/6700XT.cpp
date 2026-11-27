@@ -60,6 +60,12 @@ class GraphModel : public IModel {
 
   std::vector<float> embed_;
   std::vector<float> final_norm_;
+  // Global hyper-connection mixer: combines the four residual branches into one
+  // before the final norm. Without it the last layer's branch 0 is used directly,
+  // which is not the model.
+  std::vector<float> mixer_hc_norm_;  // [hcH]
+  std::vector<float> mixer_down_;     // [hc_lowrank, hcH]
+  std::vector<float> mixer_up_;       // [hcH, hc_lowrank]
   GpuBuffer b_final_;
   GpuBuffer b_logits_;
 };

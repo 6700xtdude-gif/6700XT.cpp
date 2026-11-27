@@ -260,6 +260,7 @@ add_executable(n22_pack_real
   src/core/model_spec.cpp
   src/io/safetensors.cpp
   src/pack/n22_pack.cpp
+  src/pack/n22_stream.cpp
   src/pack/pack_roles.cpp
   src/pack/shard_pack.cpp)
 tm_dx12_target(n22_pack_real)

@@ -1,11 +1,11 @@
 {
   "tool": "Taylormade n22_graph_canary",
-  "timestamp_local": "2026-11-27T14:09:24",
+  "timestamp_local": "2026-11-27T15:42:22",
   "spec_sha256": "8be71ab48410c71231177b44bb91ee8172aa39118812f0328bbfeae2477edc15",
-  "config": {"layers": 2, "hidden": 256, "vocab": 1024, "tokens": 6, "seed": 6700},
+  "config": {"layers": 2, "hidden": 256, "vocab": 1024, "tokens": 8, "seed": 6700},
   "prompt": "Hello, world!",
-  "generated_ids": [130, 682, 669, 159, 112, 767],
-  "generated_text": "Æ hasINã´key",
-  "ms": 206.857,
+  "generated_ids": [130, 682, 669, 159, 112, 767, 733, 9],
+  "generated_text": "Æ hasINã´key In*",
+  "ms": 298.976,
   "deterministic": true
 }

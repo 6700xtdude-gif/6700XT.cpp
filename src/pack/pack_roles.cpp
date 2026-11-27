@@ -21,17 +21,22 @@ const char* TensorRoleName(TensorRole r) {  switch (r) {
 }
 
 TensorRole ClassifyTensorRole(const std::string& n) {
-  // Order matters: an expert tensor is also an "mlp" tensor, and the router gate
-  // must not fall into the generic dense bucket because it carries the largest
-  // outliers in the model.
+  // This must mirror the pack choices in LayerRuntime::BuildAndUploadLayer, which
+  // is what M2 actually validated. Divergence here means the store no longer
+  // describes the model that was tested.
   if (Has(n, "mlp.experts.")) return TensorRole::Expert;
+  // Router and its gates carry the largest outliers in the model; the runtime
+  // keeps them F32 (router_gate_quant) because quantising them distorts routing.
   if (Has(n, "mlp.gate.weight")) return TensorRole::RouterGate;
+  if (Has(n, "shared_expert_gate")) return TensorRole::RouterGate;
+  if (Has(n, "block_inject_weight")) return TensorRole::RouterGate;
+  // Norm weights, and the GDN conv / decay / beta parameters.
   if (Has(n, "hc_norm.weight")) return TensorRole::Norm;
   if (Has(n, "norm.weight") || Has(n, "q_norm.weight") || Has(n, "k_norm.weight") ||
       Has(n, "layernorm.weight")) {
     return TensorRole::Norm;
   }
-  if (Has(n, "A_log") || Has(n, "dt_bias")) return TensorRole::Norm;
+  if (Has(n, "A_log") || Has(n, "dt_bias") || Has(n, "conv1d.weight")) return TensorRole::Norm;
   return TensorRole::Dense;
 }
 

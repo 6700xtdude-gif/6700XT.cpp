@@ -95,10 +95,24 @@ bool GraphModel::Init(const Config& cfg, std::string& err) {
   std::vector<float> lmhead(static_cast<size_t>(V) * H, 0.0f);
   for (auto& v : lmhead) v = edist(grng);
 
+  // Drawn after the embeddings so their synthetic values do not shift.
+  mixer_hc_norm_.assign(hcH, 0.0f);
+  for (auto& v : mixer_hc_norm_) v = edist(grng) * 0.1f;
+  mixer_down_.assign(static_cast<size_t>(sp_.hc_lowrank) * hcH, 0.0f);
+  for (auto& v : mixer_down_) v = edist(grng);
+  mixer_up_.assign(static_cast<size_t>(hcH) * sp_.hc_lowrank, 0.0f);
+  for (auto& v : mixer_up_) v = edist(grng);
+
   std::vector<QuantizedTensor> globals;
   globals.push_back(QuantizeMatrix("embed.weight", embed_.data(), V, H, QuantType::Q8_G32));
   globals.push_back(QuantizeMatrix("final_norm.weight", final_norm_.data(), 1, H, QuantType::F32));
   globals.push_back(QuantizeMatrix("lm_head.weight", lmhead.data(), V, H, QuantType::Q8_G32));
+  globals.push_back(QuantizeMatrix("hyper_connection_mixer.hc_norm.weight", mixer_hc_norm_.data(), 1,
+                                   hcH, QuantType::F32));
+  globals.push_back(QuantizeMatrix("hyper_connection_mixer.input_mix_weight_down.weight",
+                                   mixer_down_.data(), sp_.hc_lowrank, hcH, QuantType::Q8_G32));
+  globals.push_back(QuantizeMatrix("hyper_connection_mixer.input_mix_weight_up.weight",
+                                   mixer_up_.data(), hcH, sp_.hc_lowrank, QuantType::Q8_G32));
 
   fs::create_directories(cfg.workdir);
   const std::string gpath = cfg.workdir + "/globals.n22";
@@ -190,13 +204,52 @@ std::vector<float> GraphModel::ForwardHidden(const std::vector<uint32_t>& ids) {
 std::vector<float> GraphModel::Logits(const std::vector<uint32_t>& ids) {
   const uint32_t H = sp_.hidden_size;
   const uint32_t V = sp_.vocab_size;
+  const uint32_t hcH = sp_.hc_hidden_size();
   std::vector<float> out(V, 0.0f);
   if (!ready_) return out;
 
   std::vector<float> hstate = ForwardHidden(ids);
 
-  std::vector<float> h(H);
-  for (uint32_t d = 0; d < H; ++d) h[d] = hstate[d];
+  // Global hyper-connection mixer (Qwen4ExpTextGatedResidual, use_combine=False):
+  // grouped RMSNorm, low-rank gate, then a mean over the four branches. Using
+  // branch 0 alone would not be the model.
+  const uint32_t hc = sp_.hc_count;
+  const uint32_t lowrank = sp_.hc_lowrank;
+
+  std::vector<float> hn(hcH, 0.0f);
+  for (uint32_t base = 0; base < hcH; base += H) {
+    float ss = 0.0f;
+    for (uint32_t d = 0; d < H; ++d) ss += hstate[base + d] * hstate[base + d];
+    const float inv_n = 1.0f / std::sqrt(ss / static_cast<float>(H) + sp_.rms_norm_eps);
+    for (uint32_t d = 0; d < H; ++d) {
+      hn[base + d] = hstate[base + d] * inv_n * (1.0f + mixer_hc_norm_[base + d]);
+    }
+  }
+
+  std::vector<float> low(lowrank, 0.0f);
+  for (uint32_t r = 0; r < lowrank; ++r) {
+    const float* row = mixer_down_.data() + static_cast<size_t>(r) * hcH;
+    float acc = 0.0f;
+    for (uint32_t i = 0; i < hcH; ++i) acc += row[i] * hn[i];
+    low[r] = acc / static_cast<float>(hc);  // silu(x / hc_count)
+    low[r] = low[r] / (1.0f + std::exp(-low[r]));
+  }
+
+  std::vector<float> gate(hcH, 0.0f);
+  for (uint32_t r = 0; r < hcH; ++r) {
+    const float* row = mixer_up_.data() + static_cast<size_t>(r) * lowrank;
+    float acc = 0.0f;
+    for (uint32_t i = 0; i < lowrank; ++i) acc += row[i] * low[i];
+    gate[r] = 1.0f / (1.0f + std::exp(-acc));
+  }
+
+  std::vector<float> h(H, 0.0f);
+  for (uint32_t d = 0; d < H; ++d) {
+    float acc = 0.0f;
+    for (uint32_t b = 0; b < hc; ++b) acc += gate[b * H + d] * hn[b * H + d];
+    h[d] = acc / static_cast<float>(hc);
+  }
+
   double sq = 0.0;
   for (float v : h) sq += static_cast<double>(v) * v;
   float inv = static_cast<float>(1.0 / std::sqrt(sq / H + sp_.rms_norm_eps));

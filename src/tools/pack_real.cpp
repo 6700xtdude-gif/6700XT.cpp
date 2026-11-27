@@ -12,6 +12,7 @@
 #include "core/model_spec.h"
 #include "io/safetensors.h"
 #include "pack/n22_pack.h"
+#include "pack/n22_stream.h"
 #include "pack/pack_roles.h"
 #include "pack/shard_pack.h"
 
@@ -163,12 +164,18 @@ int wmain(int argc, wchar_t** argv) {
   ShardPackOptions opts;
   opts.layer_prefix = prefix;
   std::string json_path;
+  bool stream_mode = false;
+  uint64_t toc_slots = kN22DefaultTocReserve;
   int probe_count = 0;
   bool has_probe_quant = false;
   QuantType probe_quant = QuantType::Q4_G32;
   for (int i = 5; i < argc; ++i) {
     const std::string a = Narrow(argv[i]);
-    if (a == "--probe" && i + 1 < argc) {
+    if (a == "--stream") {
+      stream_mode = true;
+    } else if (a == "--toc-slots" && i + 1 < argc) {
+      toc_slots = std::stoull(Narrow(argv[++i]));
+    } else if (a == "--probe" && i + 1 < argc) {
       probe_count = std::stoi(Narrow(argv[++i]));
     } else if (a == "--probe-quant" && i + 1 < argc) {
       const std::string v = Narrow(argv[++i]);
@@ -254,33 +261,86 @@ int wmain(int argc, wchar_t** argv) {
               res.source_bytes / 1e6, res.packed_bytes / 1e6);
 
   // ---------------------------------------------------------------- write
-  if (!WriteN22File(out_path, spec.spec_sha256, res.tensors, err)) {
+  if (stream_mode) {
+    N22StreamWriter w;
+    if (!w.Open(out_path, spec.spec_sha256, toc_slots, err)) {
+      std::printf("[pack] FAIL: %s\n", err.c_str());
+      return 1;
+    }
+    for (const auto& t : res.tensors) {
+      if (!w.Append(t, err)) {
+        std::printf("[pack] FAIL: %s\n", err.c_str());
+        return 1;
+      }
+    }
+    if (!w.Close(err)) {
+      std::printf("[pack] FAIL: %s\n", err.c_str());
+      return 1;
+    }
+  } else if (!WriteN22File(out_path, spec.spec_sha256, res.tensors, err)) {
     std::printf("[pack] FAIL: %s\n", err.c_str());
     return 1;
   }
 
   // ---------------------------------------------------------------- reload
-  N22LoadedFile back;
-  if (!LoadN22File(out_path, back, err)) {
-    std::printf("[pack] FAIL: reload: %s\n", err.c_str());
-    return 1;
-  }
-  ok &= check(back.header.magic == kN22Magic, "reloaded magic");
-  ok &= check(back.header.num_records == res.tensors.size(), "record count round-trips");
+  if (stream_mode) {
+    // File-backed reader: opens by reading the header and TOC only, so a store
+    // far larger than RAM can still be inspected record by record.
+    N22FileReader r;
+    if (!r.Open(out_path, err)) {
+      std::printf("[pack] FAIL: reader: %s\n", err.c_str());
+      return 1;
+    }
+    ok &= check(r.Header().num_records == res.tensors.size(), "streamed record count round-trips");
+    ok &= check(r.Header().data_offset >= r.Header().toc_offset + r.Header().toc_bytes,
+                "data section starts after the TOC");
+    ok &= check(r.FileSize() > 0 && r.TocBytesRead() < r.FileSize(),
+                "reader touched only header + TOC, not the payload");
+    std::printf("[pack] reader cost: %llu bytes of %llu (%.4f%%)\n",
+                static_cast<unsigned long long>(r.TocBytesRead()),
+                static_cast<unsigned long long>(r.FileSize()),
+                100.0 * static_cast<double>(r.TocBytesRead()) / static_cast<double>(r.FileSize()));
 
-  bool aligned = true, contiguous = true, findable = true;
-  uint64_t cursor = back.header.data_offset;
-  for (const auto& e : back.entries) {
-    if (e.file_offset % kN22PageSize != 0) aligned = false;
-    if (e.record_bytes % kN22PageSize != 0) aligned = false;
-    if (e.file_offset != cursor) contiguous = false;
-    cursor += e.record_bytes;
-    if (!back.Find(e.name)) findable = false;
+    bool all_hash = true, all_len = true, all_found = true;
+    std::string first_bad;
+    for (const auto& s : res.stats) {
+      const N22RecordEntry* e = r.Find(s.name);
+      if (!e) { all_found = false; first_bad = s.name; break; }
+      if (!r.VerifyHash(*e, err)) { all_hash = false; first_bad = s.name + ": " + err; break; }
+      std::vector<uint8_t> buf;
+      if (!r.ReadRecord(s.name, buf, err) || buf.size() != e->record_bytes) {
+        all_len = false;
+        first_bad = s.name;
+        break;
+      }
+    }
+    ok &= check(all_found, "every streamed record is findable by name");
+    ok &= check(all_hash, "every streamed record verifies against its recorded FNV-1a");
+    ok &= check(all_len, "every streamed record reads back at full length");
+    if (!first_bad.empty()) std::printf("[pack] first bad record: %s\n", first_bad.c_str());
+  } else {
+    N22LoadedFile back;
+    if (!LoadN22File(out_path, back, err)) {
+      std::printf("[pack] FAIL: reload: %s\n", err.c_str());
+      return 1;
+    }
+    ok &= check(back.header.magic == kN22Magic, "reloaded magic");
+    ok &= check(back.header.num_records == res.tensors.size(), "record count round-trips");
+
+    bool aligned = true, contiguous = true, findable = true;
+    uint64_t cursor = back.header.data_offset;
+    for (const auto& e : back.entries) {
+      if (e.file_offset % kN22PageSize != 0) aligned = false;
+      if (e.record_bytes % kN22PageSize != 0) aligned = false;
+      if (e.file_offset != cursor) contiguous = false;
+      cursor += e.record_bytes;
+      if (!back.Find(e.name)) findable = false;
+    }
+    ok &= check(aligned, "every record is 4 KB aligned");
+    ok &= check(contiguous, "records are contiguous from data_offset");
+    ok &= check(cursor <= fs::file_size(out_path), "file covers the last record");
+    ok &= check(findable, "every record is findable by name");
   }
-  ok &= check(aligned, "every record is 4 KB aligned");
-  ok &= check(contiguous, "records are contiguous from data_offset");
-  ok &= check(cursor <= fs::file_size(out_path), "file covers the last record");
-  ok &= check(findable, "every record is findable by name");
 
   // ---------------------------------------------------------------- accuracy
   // Bounds are per-quant sanity bands, not quality targets: each is set wide
@@ -411,7 +471,17 @@ int wmain(int argc, wchar_t** argv) {
 
   // ---------------------------------------------------------------- determinism
   const std::string out2 = out_path + ".again";
-  if (!WriteN22File(out2, spec.spec_sha256, res.tensors, err)) {
+  if (stream_mode) {
+    N22StreamWriter w2;
+    if (!w2.Open(out2, spec.spec_sha256, toc_slots, err)) {
+      std::printf("[pack] FAIL: %s\n", err.c_str());
+      return 1;
+    }
+    for (const auto& t : res.tensors) {
+      if (!w2.Append(t, err)) { std::printf("[pack] FAIL: %s\n", err.c_str()); return 1; }
+    }
+    if (!w2.Close(err)) { std::printf("[pack] FAIL: %s\n", err.c_str()); return 1; }
+  } else if (!WriteN22File(out2, spec.spec_sha256, res.tensors, err)) {
     std::printf("[pack] FAIL: %s\n", err.c_str());
     return 1;
   }

@@ -586,6 +586,38 @@ kept exact and flagged, rather than quantised into a shape that does not exist.
 F32 records (norms, router gate, `A_log`, `dt_bias`) are **bit-exact**; the full shard-82
 pack runs in 29 s.
 
+### Streaming writer and file-backed reader (`Observed` 2026-11-27)
+
+The in-memory writer needs every tensor up front and `LoadN22File` reads the **whole
+file** into a blob. Both are right for a 68 MB layer fixture and impossible for a 178 GB
+store. `src/pack/n22_stream.{h,cpp}` adds the pair assembly actually needs.
+
+The awkward part of the format is that the TOC precedes the data while the record count is
+unknown until the last shard is packed. The writer reserves a fixed TOC region at `Open`,
+lays records down from a data offset that never moves, and back-fills the header and entries
+at `Close`. The reserve is real file size, so it is printed rather than hidden and sized by
+the caller; the default is 131,072 slots (`~20 MB`), enough for a whole-model single file.
+
+```powershell
+.\build\n22_pack_real.exe "D:\taylormade_m4\raw\model-00082-of-00131.safetensors" `
+    "specs\qwen38_flash_next.model_spec.json" "model.language_model.layers.3." `
+    "D:\taylormade_m4\store\layer3_stream.n22" --stream
+```
+
+| Check | Result |
+|---|---|
+| Records appended incrementally | 530, payload 544.18 MB |
+| File size | 564.63 MB (20.45 MB TOC reserve) |
+| Reader cost | **82,784 B of 564,633,600 — 0.0147%** |
+| Every record findable + FNV-1a verified + full length | pass |
+| Two streamed writes byte-identical | pass |
+
+That reader number is the point: a 178 GB store can be opened and addressed without ever
+holding it in memory.
+
+**Still needed for assembly:** a multi-shard driver — download one shard, pack its tensors
+into per-layer accumulators, delete the shard — plus the PLE row store. Neither exists yet.
+
 **Read the Q4 number honestly.** Expert `rel_L2 ≈ 8.8e-2` (worst `9.6e-2`) with cosine
 `0.996` sits at the edge of a 4-bit band, and the earlier preflight gate was
 `rel_L2 < 0.10`. That is not a comfortable margin, and it is the strongest argument yet for
