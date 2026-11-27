@@ -683,6 +683,46 @@ can no longer pass for a whole one.
 **Still needed for assembly:** a multi-shard driver — download one shard, pack its tensors
 into per-layer accumulators, delete the shard — plus the PLE row store. Neither exists yet.
 
+---
+
+### Multi-shard layer assembly (`Observed` 2026-11-27)
+
+A layer's tensors are spread across several shards — layer 0 needs 1, 2 and 3; layer 1
+needs 35 because the PLE table runs through shards 5–37. `n22_pack_layer` resolves the
+shard set from the cached header JSONs (searching for the layer prefix as a quoted key, so
+no index file and no full JSON parse), then packs each shard's contribution into one
+streamed store.
+
+```powershell
+.\build\n22_pack_layer.exe "specs\qwen38_flash_next.model_spec.json" 0 `
+    "D:\taylormade_m4\raw" "D:\taylormade_m4\headers" `
+    "D:\taylormade_m4\store\layer0_full.n22" --complete
+```
+
+Three behaviours matter more than the packing itself:
+
+- **It refuses to build a partial store by accident.** With shard 3 absent it reports
+  `missing 1 shard(s): 00003` and exits 1 rather than producing a valid-looking half layer.
+  `--allow-missing` is explicit, and it clears the completeness flag.
+- **PLE rows never enter this path.** `ngram_embedding` tensors are skipped in `PackShard`:
+  102 GB of 160-wide rows are row-addressed, not matrix-multiplied, and group-32 matmul
+  records are the wrong layout for them.
+- `--delete-shards` removes each source shard after its records are appended and verified,
+  which is what makes a streamed 360 GB build possible on 663 GB of disk.
+
+### PLE row store (`Observed` 2026-11-27)
+
+`src/pack/ple_store.{h,cpp}` writes the 320,001,536 × 160 table as one row-major file, so a
+lookup is `offset = data_offset + row * 320` rather than a shard lookup. The checkpoint's
+128-way split is a packaging artefact of file size, not an addressing requirement.
+
+`n22_ple_store_test`: **11/11**, including every row byte-exact, first and last rows, the
+**16-index gather** the runtime performs per token, rejection of reading past the end, and
+rejection of garbage and truncated files. The gather case is the one that matters — a wrong
+row returns a plausible 320-byte embedding and says nothing.
+
+Not yet run at scale: the store format is verified, the 102 GB build is not.
+
 **Read the Q4 number honestly.** Expert `rel_L2 ≈ 8.8e-2` (worst `9.6e-2`) with cosine
 `0.996` sits at the edge of a 4-bit band, and the earlier preflight gate was
 `rel_L2 < 0.10`. That is not a comfortable margin, and it is the strongest argument yet for

@@ -290,3 +290,22 @@ add_executable(n22_qsa_index_probe
 tm_dx12_target(n22_qsa_index_probe)
 target_compile_options(n22_qsa_index_probe PRIVATE /arch:AVX2)
 target_link_libraries(n22_qsa_index_probe PRIVATE bcrypt)
+
+# M4 - assemble one complete layer store from all shards that hold it
+add_executable(n22_pack_layer
+  src/tools/pack_layer.cpp
+  src/core/model_spec.cpp
+  src/io/safetensors.cpp
+  src/pack/n22_pack.cpp
+  src/pack/n22_stream.cpp
+  src/pack/pack_roles.cpp
+  src/pack/shard_pack.cpp)
+tm_dx12_target(n22_pack_layer)
+target_link_libraries(n22_pack_layer PRIVATE bcrypt)
+
+# M4 - PLE row store (row-addressed, 16 lookups per token)
+add_executable(n22_ple_store_test
+  src/bench/ple_store_test.cpp
+  src/pack/ple_store.cpp)
+tm_dx12_target(n22_ple_store_test)
+target_link_libraries(n22_ple_store_test PRIVATE bcrypt)

@@ -1,0 +1,264 @@
+// Taylormade — assemble one complete layer store from the shards that hold it.
+//
+// A layer's tensors are spread across several of the 131 shards: layer 0 needs
+// shards 1, 2 and 3. Packing one shard at a time produced structurally valid but
+// half-empty stores, which is why this driver exists.
+//
+// Usage:
+//   n22_pack_layer <model_spec.json> <layer_index> <shards_dir> <headers_dir>
+//                  <out.n22> [--complete] [--experts A-B] [--delete-shards]
+//                  [--allow-missing] [--json report.json]
+//
+// Shard discovery reads the cached header JSONs and looks for the layer prefix as
+// a quoted key, so no full JSON parse and no index file are needed.
+
+#include "core/model_spec.h"
+#include "io/safetensors.h"
+#include "pack/n22_pack.h"
+#include "pack/n22_stream.h"
+#include "pack/shard_pack.h"
+
+#include <algorithm>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <vector>
+
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+
+namespace fs = std::filesystem;
+using namespace tmade;
+
+namespace {
+
+std::string Narrow(const wchar_t* w) {
+  int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, nullptr, 0, nullptr, nullptr);
+  std::string s(static_cast<size_t>(n > 0 ? n - 1 : 0), '\0');
+  if (n > 1) WideCharToMultiByte(CP_UTF8, 0, w, -1, s.data(), n, nullptr, nullptr);
+  return s;
+}
+
+std::string ShardFileName(uint32_t index, uint32_t total) {
+  char buf[64];
+  std::snprintf(buf, sizeof(buf), "model-%05u-of-%05u.safetensors", index, total);
+  return buf;
+}
+
+}  // namespace
+
+int wmain(int argc, wchar_t** argv) {
+  setvbuf(stdout, nullptr, _IONBF, 0);
+  if (argc < 6) {
+    std::printf(
+        "usage: n22_pack_layer <model_spec.json> <layer_index> <shards_dir> <headers_dir>\n"
+        "                      <out.n22> [--complete] [--experts A-B] [--delete-shards]\n"
+        "                      [--allow-missing] [--json report.json]\n");
+    return 2;
+  }
+  const std::string spec_path = Narrow(argv[1]);
+  const uint32_t layer = static_cast<uint32_t>(std::stoul(Narrow(argv[2])));
+  const std::string shards_dir = Narrow(argv[3]);
+  const std::string headers_dir = Narrow(argv[4]);
+  const std::string out_path = Narrow(argv[5]);
+
+  ShardPackOptions opts;
+  opts.layer_prefix = "model.language_model.layers." + std::to_string(layer) + ".";
+  bool mark_complete = false, delete_shards = false, allow_missing = false;
+  std::string json_path;
+  for (int i = 6; i < argc; ++i) {
+    const std::string a = Narrow(argv[i]);
+    if (a == "--complete") {
+      mark_complete = true;
+    } else if (a == "--delete-shards") {
+      delete_shards = true;
+    } else if (a == "--allow-missing") {
+      allow_missing = true;
+    } else if (a == "--experts" && i + 1 < argc) {
+      const std::string r = Narrow(argv[++i]);
+      const auto dash = r.find('-');
+      if (dash == std::string::npos) { std::printf("[layer] FAIL: --experts wants A-B\n"); return 2; }
+      opts.expert_begin = static_cast<uint32_t>(std::stoul(r.substr(0, dash)));
+      opts.expert_end = static_cast<uint32_t>(std::stoul(r.substr(dash + 1)));
+    } else if (a == "--json" && i + 1 < argc) {
+      json_path = Narrow(argv[++i]);
+    } else {
+      std::printf("[layer] FAIL: unknown argument %s\n", a.c_str());
+      return 2;
+    }
+  }
+
+  ModelSpec spec;
+  std::string err;
+  if (!LoadModelSpec(spec_path, spec, err)) {
+    std::printf("[layer] FAIL: %s\n", err.c_str());
+    return 1;
+  }
+
+  // ---------------------------------------------------------------- discovery
+  // Header files are named shard_NNNNN.json; a shard holds this layer if the
+  // layer prefix appears as a quoted tensor key.
+  std::vector<std::pair<uint32_t, fs::path>> header_files;
+  uint32_t total_shards = 0;
+  for (const auto& ent : fs::directory_iterator(headers_dir)) {
+    const std::string name = ent.path().filename().string();
+    if (name.rfind("shard_", 0) != 0 || ent.path().extension() != ".json") continue;
+    const std::string digits = name.substr(6, name.size() - 6 - 5);
+    const uint32_t idx = static_cast<uint32_t>(std::stoul(digits));
+    header_files.emplace_back(idx, ent.path());
+    total_shards = std::max(total_shards, idx);
+  }
+  if (header_files.empty()) {
+    std::printf("[layer] FAIL: no shard_*.json headers in %s\n", headers_dir.c_str());
+    return 1;
+  }
+  std::sort(header_files.begin(), header_files.end());
+
+  const std::string needle = "\"" + opts.layer_prefix;
+  std::vector<uint32_t> needed;
+  for (const auto& [idx, path] : header_files) {
+    std::ifstream ifs(path, std::ios::binary);
+    std::string text((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+    if (text.find(needle) != std::string::npos) needed.push_back(idx);
+  }
+
+  std::printf("[layer] layer %u (%s) spans %zu of %u shards\n", layer, opts.layer_prefix.c_str(),
+              needed.size(), total_shards);
+
+  std::vector<uint32_t> present, missing;
+  for (uint32_t idx : needed) {
+    const fs::path p = fs::path(shards_dir) / ShardFileName(idx, total_shards);
+    (fs::exists(p) ? present : missing).push_back(idx);
+  }
+  if (!missing.empty()) {
+    std::printf("[layer] missing %zu shard(s):", missing.size());
+    for (uint32_t m : missing) std::printf(" %05u", m);
+    std::printf("\n");
+    if (!allow_missing) {
+      std::printf("[layer] FAIL: fetch the missing shards, or pass --allow-missing for a "
+                  "deliberately partial store\n");
+      return 1;
+    }
+    mark_complete = false;  // cannot claim completeness with shards absent
+  }
+  if (present.empty()) {
+    std::printf("[layer] FAIL: no shards present for this layer\n");
+    return 1;
+  }
+
+  // ---------------------------------------------------------------- pack
+  N22StreamWriter writer;
+  if (!writer.Open(out_path, spec.spec_sha256, kN22DefaultTocReserve, err,
+                   mark_complete ? kN22FlagComplete : 0u)) {
+    std::printf("[layer] FAIL: %s\n", err.c_str());
+    return 1;
+  }
+
+  struct Contribution {
+    uint32_t shard = 0;
+    size_t records = 0;
+    uint64_t source_bytes = 0;
+    uint64_t packed_bytes = 0;
+  };
+  std::vector<Contribution> contrib;
+  uint64_t total_source = 0, total_packed = 0;
+  int failures = 0;
+
+  for (uint32_t idx : present) {
+    const fs::path p = fs::path(shards_dir) / ShardFileName(idx, total_shards);
+    SafetensorsFile st;
+    if (!st.Open(p.string(), err)) {
+      std::printf("[layer] FAIL shard %05u: %s\n", idx, err.c_str());
+      ++failures;
+      continue;
+    }
+    ShardPackResult res;
+    if (!PackShard(st, spec, opts, res, err)) {
+      std::printf("[layer] FAIL shard %05u: %s\n", idx, err.c_str());
+      ++failures;
+      continue;
+    }
+    bool append_ok = true;
+    for (const auto& t : res.tensors) {
+      if (!writer.Append(t, err)) { append_ok = false; break; }
+    }
+    if (!append_ok) {
+      std::printf("[layer] FAIL append shard %05u: %s\n", idx, err.c_str());
+      ++failures;
+      continue;
+    }
+    contrib.push_back({idx, res.tensors.size(), res.source_bytes, res.packed_bytes});
+    total_source += res.source_bytes;
+    total_packed += res.packed_bytes;
+    std::printf("[layer] shard %05u: %zu records, %.1f MB -> %.1f MB%s\n", idx,
+                res.tensors.size(), res.source_bytes / 1e6, res.packed_bytes / 1e6,
+                delete_shards ? " (deleting source)" : "");
+
+    if (delete_shards) {
+      std::error_code ec;
+      fs::remove(p, ec);
+      if (ec) std::printf("[layer]   WARN: could not delete %s\n", p.string().c_str());
+    }
+  }
+
+  if (!writer.Close(err)) {
+    std::printf("[layer] FAIL: %s\n", err.c_str());
+    return 1;
+  }
+
+  // ---------------------------------------------------------------- verify
+  N22FileReader reader;
+  bool verify_ok = reader.Open(out_path, err);
+  if (!verify_ok) {
+    std::printf("[layer] FAIL: verify open: %s\n", err.c_str());
+    return 1;
+  }
+
+  int hash_ok = 0, hash_bad = 0;
+  for (const auto& e : reader.Entries()) {
+    std::string herr;
+    if (reader.VerifyHash(e, herr)) ++hash_ok; else ++hash_bad;
+  }
+  const bool complete_flag = (reader.Header().reserved0 & kN22FlagComplete) != 0;
+  const size_t records = reader.Entries().size();
+  const bool ok = (failures == 0) && (hash_bad == 0) && (records > 0) &&
+                  (missing.empty() || !complete_flag);
+
+  std::printf("\n[layer] records %zu, source %.1f MB -> packed %.1f MB, file %.1f MB\n", records,
+              total_source / 1e6, total_packed / 1e6,
+              static_cast<double>(reader.FileSize()) / 1e6);
+  std::printf("[layer] hashes: %d verified, %d bad\n", hash_ok, hash_bad);
+  std::printf("[layer] marked: %s\n",
+              complete_flag ? "COMPLETE" : (missing.empty() ? "PARTIAL (not marked)"
+                                                            : "PARTIAL (shards missing)"));
+  std::printf("[layer] %s\n", ok ? "PASS" : "FAIL");
+
+  if (!json_path.empty()) {
+    std::ofstream js(json_path, std::ios::binary);
+    if (js) {
+      js << "{\n";
+      js << "  \"layer\": " << layer << ",\n";
+      js << "  \"layer_prefix\": \"" << opts.layer_prefix << "\",\n";
+      js << "  \"shards_needed\": [";
+      for (size_t i = 0; i < needed.size(); ++i) js << (i ? "," : "") << needed[i];
+      js << "],\n  \"shards_packed\": [";
+      for (size_t i = 0; i < contrib.size(); ++i) js << (i ? "," : "") << contrib[i].shard;
+      js << "],\n  \"records\": " << records << ",\n";
+      js << "  \"source_bytes\": " << total_source << ",\n";
+      js << "  \"packed_bytes\": " << total_packed << ",\n";
+      js << "  \"file_bytes\": " << reader.FileSize() << ",\n";
+      js << "  \"hashes_verified\": " << hash_ok << ",\n";
+      js << "  \"hashes_bad\": " << hash_bad << ",\n";
+      js << "  \"marked_complete\": " << (complete_flag ? "true" : "false") << ",\n";
+      js << "  \"pass\": " << (ok ? "true" : "false") << "\n";
+      js << "}\n";
+      std::printf("[layer] wrote %s\n", json_path.c_str());
+    }
+  }
+  return ok ? 0 : 1;
+}

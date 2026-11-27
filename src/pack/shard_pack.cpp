@@ -35,6 +35,11 @@ bool PackShard(const SafetensorsFile& st, const ModelSpec& spec, const ShardPack
     const std::string rel = t.name.substr(pfx.size());
     const size_t elem = SafetensorsFile::DtypeSize(t.dtype);
 
+    // The PLE n-gram table is row-addressed, not matrix-multiplied: a token reads
+    // ~16 rows of 160 dims. Quantising 102 GB of it into group-32 matmul records
+    // would be wrong in both layout and size, so it belongs to its own row store.
+    if (rel.find("ngram_embedding") != std::string::npos) continue;
+
     // Stacked routed experts: [n_experts, X, Y] -> one record per expert.
     const bool stacked = t.Ndim() == 3 && rel.find(".experts.") != std::string::npos;
     if (stacked && opts.split_stacked_experts) {

@@ -1,0 +1,14 @@
+{
+  "layer": 0,
+  "layer_prefix": "model.language_model.layers.0.",
+  "shards_needed": [1,2,3],
+  "shards_packed": [1,2,3],
+  "records": 1046,
+  "source_bytes": 5187958208,
+  "packed_bytes": 1502105600,
+  "file_bytes": 1522556928,
+  "hashes_verified": 1046,
+  "hashes_bad": 0,
+  "marked_complete": true,
+  "pass": true
+}
