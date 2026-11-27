@@ -309,3 +309,12 @@ add_executable(n22_ple_store_test
   src/pack/ple_store.cpp)
 tm_dx12_target(n22_ple_store_test)
 target_link_libraries(n22_ple_store_test PRIVATE bcrypt)
+
+# M4 - build the PLE n-gram row store from the real checkpoint
+add_executable(n22_pack_ple
+  src/tools/pack_ple.cpp
+  src/io/safetensors.cpp
+  src/pack/n22_pack.cpp
+  src/pack/ple_store.cpp)
+tm_dx12_target(n22_pack_ple)
+target_link_libraries(n22_pack_ple PRIVATE bcrypt)
