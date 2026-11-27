@@ -23,9 +23,10 @@ N22StreamWriter::~N22StreamWriter() {
 }
 
 bool N22StreamWriter::Open(const std::string& path, const std::string& spec_sha256,
-                           uint64_t toc_reserve_slots, std::string& err) {
+                           uint64_t toc_reserve_slots, std::string& err, uint32_t flags) {
   path_ = path;
   spec_sha256_ = spec_sha256;
+  flags_ = flags;
   entries_.clear();
   closed_ = false;
 
@@ -97,6 +98,7 @@ bool N22StreamWriter::Close(std::string& err) {
   hdr.toc_offset = kN22PageSize;
   hdr.toc_bytes = entries_.size() * sizeof(N22RecordEntry);
   hdr.data_offset = data_offset_;
+  hdr.reserved0 = flags_;
 
   ofs_.seekp(0, std::ios::beg);
   ofs_.write(reinterpret_cast<const char*>(&hdr), sizeof(hdr));

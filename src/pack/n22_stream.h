@@ -35,7 +35,7 @@ class N22StreamWriter {
 
   // toc_reserve_slots is how many record entries to reserve room for.
   bool Open(const std::string& path, const std::string& spec_sha256, uint64_t toc_reserve_slots,
-            std::string& err);
+            std::string& err, uint32_t flags = 0u);
 
   // Appends one record at the current cursor. The payload must already be sized
   // to total_record_bytes by QuantizeMatrix.
@@ -48,6 +48,7 @@ class N22StreamWriter {
   uint64_t DataOffset() const { return data_offset_; }
   uint64_t BytesWritten() const { return cursor_; }
   uint64_t TocReserveBytes() const { return toc_reserve_bytes_; }
+  uint32_t Flags() const { return flags_; }
 
  private:
   std::ofstream ofs_;
@@ -57,6 +58,7 @@ class N22StreamWriter {
   uint64_t data_offset_ = 0;
   uint64_t cursor_ = 0;
   uint64_t toc_reserve_bytes_ = 0;
+  uint32_t flags_ = 0;
   bool closed_ = false;
 };
 

@@ -222,7 +222,8 @@ std::vector<float> DequantizeMatrix(const QuantizedTensor& qt) {
 }
 
 bool WriteN22File(const std::string& path, const std::string& spec_sha256,
-                  const std::vector<QuantizedTensor>& tensors, std::string& err) {
+                  const std::vector<QuantizedTensor>& tensors, std::string& err,
+                  uint32_t flags) {
   uint64_t toc_bytes = static_cast<uint64_t>(tensors.size()) * sizeof(N22RecordEntry);
   uint64_t data_offset = AlignUp(kN22PageSize + toc_bytes, kN22PageSize);
 
@@ -234,6 +235,7 @@ bool WriteN22File(const std::string& path, const std::string& spec_sha256,
   hdr.toc_offset = kN22PageSize;
   hdr.toc_bytes = toc_bytes;
   hdr.data_offset = data_offset;
+  hdr.reserved0 = flags;
 
   std::vector<N22RecordEntry> entries(tensors.size());
   uint64_t cursor = data_offset;
@@ -289,10 +291,17 @@ const uint16_t* N22LoadedFile::ScalesPtr(const N22RecordEntry& e) const {
   return reinterpret_cast<const uint16_t*>(blob.data() + e.file_offset + e.scales_offset);
 }
 
-bool LoadN22File(const std::string& path, N22LoadedFile& out, std::string& err) {
+bool LoadN22File(const std::string& path, N22LoadedFile& out, std::string& err,
+                 uint64_t max_bytes) {
   std::ifstream ifs(path, std::ios::binary | std::ios::ate);
   if (!ifs) { err = "Failed to open .n22: " + path; return false; }
   size_t sz = static_cast<size_t>(ifs.tellg());
+  if (static_cast<uint64_t>(sz) > max_bytes) {
+    out.blob.clear();
+    err = "refusing to load " + std::to_string(sz) + " bytes (limit " +
+          std::to_string(max_bytes) + "); use N22FileReader for large stores";
+    return false;
+  }
   ifs.seekg(0);
   out.blob.resize(sz);
   if (!ifs.read(reinterpret_cast<char*>(out.blob.data()), static_cast<std::streamsize>(sz))) {

@@ -608,12 +608,26 @@ the caller; the default is 131,072 slots (`~20 MB`), enough for a whole-model si
 |---|---|
 | Records appended incrementally | 530, payload 544.18 MB |
 | File size | 564.63 MB (20.45 MB TOC reserve) |
-| Reader cost | **82,784 B of 564,633,600 — 0.0147%** |
+| Reader cost | **82,784 B requested of 564,633,600 — 0.0147%** |
 | Every record findable + FNV-1a verified + full length | pass |
 | Two streamed writes byte-identical | pass |
 
-That reader number is the point: a 178 GB store can be opened and addressed without ever
-holding it in memory.
+**What that 0.0147% does and does not say.** It is the reader's own request
+bookkeeping (`TocBytesRead`), not bytes the OS actually fetched — page cache and
+read-ahead are not measured here. What it establishes is that the reader asks for the
+header and TOC only and never requests the payload.
+
+**The runtime does not use this reader yet.** `layer_runtime.cpp` and `graph_model.cpp`
+still call `LoadN22File`, which materialises the whole file — and for split-plane that is
+*correct*, because CPU expert weights need to be in RAM anyway. So the layout matters:
+per-layer stores (`~0.5–5 GB`) are fine, and `LoadN22File` now refuses anything past a
+16 GB ceiling with a message pointing at `N22FileReader`. A monolithic 178 GB store would
+need the runtime rewired to stream it, which has **not** been done.
+
+**Partial packs are flagged, not inferred.** A store built from one shard holds only that
+shard's tensors and is structurally valid. `--complete` sets `kN22FlagComplete` in the
+header; without it the packer prints `PARTIAL` and the flag stays clear, so a half-layer
+can no longer pass for a whole one.
 
 **Still needed for assembly:** a multi-shard driver — download one shard, pack its tensors
 into per-layer accumulators, delete the shard — plus the PLE row store. Neither exists yet.
@@ -637,8 +651,14 @@ activation distribution.
 |---|---:|---:|---:|---:|
 | F32 | `0` | `0` | `0` | `1.000000` |
 | Q8_G32 | `5.41e-3` | `5.41e-3` | `5.41e-3` | `0.999985` |
-| **Q4_G32** | **`8.79e-2`** | **`8.79e-2`** | **`8.79e-2`** | **`0.996131`** |
+| **Q4_G32** | **`8.83e-2`** | **`8.80e-2`** | **`8.83e-2`** | **`0.996121`** |
 | Q3_G32 | `1.81e-1` | `1.81e-1` | `1.81e-1` | `0.983463` |
+
+The heavy-tailed generator originally scaled a fixed index (`i % 64 == 0`), which inside a
+32-wide quantisation group only ever hit index 0 of alternate groups — so it was not
+testing outliers. It now draws the scaled positions pseudo-randomly per element. The
+figures above are from the corrected generator, and the conclusion is unchanged, which is
+the point: the error really is white.
 
 Three things follow.
 

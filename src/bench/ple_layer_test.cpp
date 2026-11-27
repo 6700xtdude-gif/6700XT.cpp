@@ -240,6 +240,83 @@ int wmain(int argc, wchar_t** argv) {
   ok &= check(d_reuse.rel_l2 > 1e-3, "conv state actually persists between calls");
   layer.ResetState();
 
+  // ---------------------------------------------------------------- 4. mixed prefill + decode
+  // The real pattern is a prefill followed by one-token steps, which the
+  // all-decode check above does not cover.
+  {
+    const uint32_t pre = T > 2 ? T / 2 : 1;
+    std::vector<float> mixed(ref.size(), 0.0f);
+    layer.ResetState();
+    bool mix_ok = layer.Forward(hin.data(), emb.data(), pre, mixed.data());
+    for (uint32_t i = pre; i < T && mix_ok; ++i) {
+      mix_ok = layer.Forward(hin.data() + static_cast<size_t>(i) * hcH,
+                             emb.data() + static_cast<size_t>(i) * E, 1,
+                             mixed.data() + static_cast<size_t>(i) * hcH);
+    }
+    const Diff d_mix = Compare(mixed, pref);
+    std::printf("[ple] prefill %u + decode %u\n", pre, T - pre);
+    std::printf("[ple]   vs prefill   : rel_L2 %.3e\n", d_mix.rel_l2);
+    ok &= check(mix_ok && d_mix.rel_l2 < 1e-6, "prefill + decode matches a single prefill");
+    layer.ResetState();
+  }
+
+  // ---------------------------------------------------------------- 5. embedding width
+  // key_proj/value_proj once consumed `hidden` inputs instead of `ple_embed_dim`.
+  // That is invisible when the two are equal (they are both 2560 in the real
+  // model), so this drives a layer where they differ and requires the columns
+  // beyond `hidden` to actually reach the output.
+  {
+    PleLayerShape small;
+    small.hidden = 4;
+    small.hc_count = 2;
+    small.ple_embed_dim = 8;
+    small.conv_kernel = 1;
+    small.conv_dilation = 1;
+    small.rms_eps = 1e-6f;
+
+    const uint32_t sh = small.hidden;
+    const uint32_t shcH = small.hc_hidden();  // 8
+    const uint32_t se = small.ple_embed_dim;  // 8
+
+    PleLayerWeights sw;
+    auto fill = [](std::vector<float>& v, size_t n, float base) {
+      v.assign(n, 0.0f);
+      for (size_t i = 0; i < n; ++i) v[i] = base * (1.0f + static_cast<float>(i % 7));
+    };
+    fill(sw.key_proj, static_cast<size_t>(shcH) * se, 0.01f);
+    fill(sw.value_proj, static_cast<size_t>(sh) * se, 0.01f);
+    fill(sw.norm_key, shcH, 0.0f);
+    fill(sw.norm_query, shcH, 0.0f);
+    fill(sw.norm_conv, shcH, 0.0f);
+    fill(sw.conv1d, static_cast<size_t>(shcH) * small.conv_kernel, 0.1f);
+
+    PleLayer tiny;
+    std::string terr;
+    bool built = tiny.Init(small, sw, terr);
+
+    std::vector<float> hin2(shcH, 0.5f);
+    std::vector<float> e1(se, 0.0f), e2(se, 0.0f);
+    for (uint32_t i = 0; i < sh; ++i) { e1[i] = 1.0f; e2[i] = 1.0f; }
+    for (uint32_t i = sh; i < se; ++i) { e1[i] = 0.0f; e2[i] = 2.0f; }
+
+    std::vector<float> o1(shcH, 0.0f), o2(shcH, 0.0f);
+    bool ran = built && tiny.Init(small, sw, terr);
+    tiny.ResetState();
+    ran = ran && tiny.Forward(hin2.data(), e1.data(), 1, o1.data());
+    tiny.ResetState();
+    ran = ran && tiny.Forward(hin2.data(), e2.data(), 1, o2.data());
+
+    double maxdiff = 0.0;
+    for (size_t i = 0; i < o1.size() && i < o2.size(); ++i) {
+      const double d = std::fabs(static_cast<double>(o1[i]) - static_cast<double>(o2[i]));
+      if (d > maxdiff) maxdiff = d;
+    }
+    std::printf("[ple] emb(%u) != hidden(%u): changing columns %u..%u moves the output by %.3e\n",
+                se, sh, sh, se, maxdiff);
+    ok &= check(ran && maxdiff > 1e-6,
+                "ple_embed_dim != hidden: columns past `hidden` reach the output");
+  }
+
   std::printf("\n[ple] %d/%d checks\n", checks_pass, checks_total);
   std::printf("[ple] %s\n", ok ? "PASS" : "FAIL");
 

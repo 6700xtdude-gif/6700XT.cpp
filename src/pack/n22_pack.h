@@ -49,7 +49,8 @@ struct PackedTensorInput {
 };
 
 bool WriteN22File(const std::string& path, const std::string& spec_sha256,
-                  const std::vector<QuantizedTensor>& tensors, std::string& err);
+                  const std::vector<QuantizedTensor>& tensors, std::string& err,
+                  uint32_t flags = 0u);
 
 struct N22LoadedFile {
   N22FileHeader header{};
@@ -62,6 +63,7 @@ struct N22LoadedFile {
   const uint16_t* ScalesPtr(const N22RecordEntry& e) const;
 };
 
-bool LoadN22File(const std::string& path, N22LoadedFile& out, std::string& err);
+bool LoadN22File(const std::string& path, N22LoadedFile& out, std::string& err,
+                 uint64_t max_bytes = kN22LoadMaxBytes);
 
 }  // namespace tmade

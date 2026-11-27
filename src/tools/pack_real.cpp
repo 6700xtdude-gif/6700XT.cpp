@@ -109,11 +109,14 @@ ProbeStat ProbeMatrix(const std::vector<float>& src, uint32_t rows, uint32_t col
   double acc_g = 0.0, acc_h = 0.0, acc_cos = 0.0;
   for (int t = 0; t < trials; ++t) {
     for (int mode = 0; mode < 2; ++mode) {
+      // Heavy-tailed draws are chosen pseudo-randomly per element rather than at a
+      // fixed index, so outliers are not always the same offset inside a
+      // quantisation group (which would make the test look like it varied).
+      Rng pick(seed * 6364136223846793005ull + static_cast<uint64_t>(t) * 131u +
+               static_cast<uint64_t>(mode));
       for (uint32_t i = 0; i < cols; ++i) {
         double v = rng.Gauss();
-        // Heavy-tailed: 1 in 64 entries scaled up, approximating activation
-        // outliers that dominate quantisation error in practice.
-        if (mode == 1 && (i % 64) == 0) v *= 8.0;
+        if (mode == 1 && pick.Uniform() < (1.0 / 64.0)) v *= 8.0;
         x[i] = static_cast<float>(v);
       }
       double d2 = 0, n2 = 0, dot = 0, a2 = 0, b2 = 0;
@@ -165,13 +168,16 @@ int wmain(int argc, wchar_t** argv) {
   opts.layer_prefix = prefix;
   std::string json_path;
   bool stream_mode = false;
+  bool mark_complete = false;
   uint64_t toc_slots = kN22DefaultTocReserve;
   int probe_count = 0;
   bool has_probe_quant = false;
   QuantType probe_quant = QuantType::Q4_G32;
   for (int i = 5; i < argc; ++i) {
     const std::string a = Narrow(argv[i]);
-    if (a == "--stream") {
+    if (a == "--complete") {
+      mark_complete = true;
+    } else if (a == "--stream") {
       stream_mode = true;
     } else if (a == "--toc-slots" && i + 1 < argc) {
       toc_slots = std::stoull(Narrow(argv[++i]));
@@ -263,7 +269,8 @@ int wmain(int argc, wchar_t** argv) {
   // ---------------------------------------------------------------- write
   if (stream_mode) {
     N22StreamWriter w;
-    if (!w.Open(out_path, spec.spec_sha256, toc_slots, err)) {
+    if (!w.Open(out_path, spec.spec_sha256, toc_slots, err,
+                mark_complete ? kN22FlagComplete : 0u)) {
       std::printf("[pack] FAIL: %s\n", err.c_str());
       return 1;
     }
@@ -277,7 +284,8 @@ int wmain(int argc, wchar_t** argv) {
       std::printf("[pack] FAIL: %s\n", err.c_str());
       return 1;
     }
-  } else if (!WriteN22File(out_path, spec.spec_sha256, res.tensors, err)) {
+  } else if (!WriteN22File(out_path, spec.spec_sha256, res.tensors, err,
+                            mark_complete ? kN22FlagComplete : 0u)) {
     std::printf("[pack] FAIL: %s\n", err.c_str());
     return 1;
   }
@@ -473,7 +481,8 @@ int wmain(int argc, wchar_t** argv) {
   const std::string out2 = out_path + ".again";
   if (stream_mode) {
     N22StreamWriter w2;
-    if (!w2.Open(out2, spec.spec_sha256, toc_slots, err)) {
+    if (!w2.Open(out2, spec.spec_sha256, toc_slots, err,
+                mark_complete ? kN22FlagComplete : 0u)) {
       std::printf("[pack] FAIL: %s\n", err.c_str());
       return 1;
     }
@@ -481,7 +490,8 @@ int wmain(int argc, wchar_t** argv) {
       if (!w2.Append(t, err)) { std::printf("[pack] FAIL: %s\n", err.c_str()); return 1; }
     }
     if (!w2.Close(err)) { std::printf("[pack] FAIL: %s\n", err.c_str()); return 1; }
-  } else if (!WriteN22File(out2, spec.spec_sha256, res.tensors, err)) {
+  } else if (!WriteN22File(out2, spec.spec_sha256, res.tensors, err,
+                            mark_complete ? kN22FlagComplete : 0u)) {
     std::printf("[pack] FAIL: %s\n", err.c_str());
     return 1;
   }
@@ -491,7 +501,9 @@ int wmain(int argc, wchar_t** argv) {
   ok &= check(h1 == h2 && h1 != 0, "two writes are byte-identical (deterministic)");
   fs::remove(out2);
 
-  std::printf("\n[pack] %d/%d structural checks\n", structural_pass, structural_total);
+  std::printf("\n[pack] layer marked: %s\n",
+              mark_complete ? "COMPLETE" : "PARTIAL (single-shard; not marked complete)");
+  std::printf("[pack] %d/%d structural checks\n", structural_pass, structural_total);
   std::printf("[pack] file %llu bytes, fnv1a %016llx\n",
               static_cast<unsigned long long>(fs::file_size(out_path)),
               static_cast<unsigned long long>(h1));

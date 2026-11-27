@@ -8,7 +8,7 @@
   "decode_vs_prefill_rel_l2": 0.000000e+00,
   "decode_vs_prefill_max_abs_diff": 0.000000e+00,
   "state_persist_rel_l2": 1.579193e-01,
-  "checks_pass": 3,
-  "checks_total": 3,
+  "checks_pass": 5,
+  "checks_total": 5,
   "pass": true
 }

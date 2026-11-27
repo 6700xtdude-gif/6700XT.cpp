@@ -12,6 +12,17 @@ constexpr uint32_t kN22Version = 1u;
 constexpr uint64_t kN22PageSize = 4096ull;
 constexpr uint64_t kN22SubAlign = 256ull;
 
+// Header flags, stored in N22FileHeader::reserved0.
+// A store built from a single shard holds only the tensors that shard carries.
+// That is structurally valid but is not a whole layer, so the distinction has to
+// be recorded or a partial pack is indistinguishable from a complete one.
+constexpr uint32_t kN22FlagComplete = 1u << 0;  // every tensor of the layer is present
+
+// Default ceiling for LoadN22File, which materialises the whole file. Layers are
+// expected to be per-file stores; anything far beyond this is probably a
+// monolithic build that should be read with N22FileReader instead.
+constexpr uint64_t kN22LoadMaxBytes = 16ull * 1024 * 1024 * 1024;
+
 inline uint64_t AlignUp(uint64_t v, uint64_t align) {
   return (v + align - 1ull) & ~(align - 1ull);
 }

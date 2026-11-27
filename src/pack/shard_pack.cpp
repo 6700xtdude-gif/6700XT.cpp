@@ -18,7 +18,8 @@ double RelL2AndCos(const std::vector<float>& back, const std::vector<float>& src
     a2 += x * x;
     b2 += y * y;
   }
-  cos = (a2 > 0.0 && b2 > 0.0) ? (dot / (std::sqrt(a2) * std::sqrt(b2))) : 1.0;
+  // A zero reconstruction is not "perfectly similar": report 0, not 1.
+  cos = (a2 > 0.0 && b2 > 0.0) ? (dot / (std::sqrt(a2) * std::sqrt(b2))) : 0.0;
   return std::sqrt(d2) / (std::sqrt(n2) + 1e-30);
 }
 
