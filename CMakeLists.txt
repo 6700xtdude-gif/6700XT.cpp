@@ -356,3 +356,11 @@ add_executable(n22_m4_fixes_test
 tm_dx12_target(n22_m4_fixes_test)
 target_compile_options(n22_m4_fixes_test PRIVATE /arch:AVX2)
 target_link_libraries(n22_m4_fixes_test PRIVATE bcrypt)
+
+# M4 - .n22 header/TOC guard test (bounds + record-count consistency)
+add_executable(n22_toc_guard_test
+  src/bench/n22_toc_guard_test.cpp
+  src/pack/n22_pack.cpp
+  src/pack/n22_stream.cpp)
+tm_dx12_target(n22_toc_guard_test)
+target_link_libraries(n22_toc_guard_test PRIVATE bcrypt)

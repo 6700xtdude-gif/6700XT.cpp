@@ -333,6 +333,8 @@ def main() -> int:
                 str(args.headers_dir),
                 str(out_path),
                 "--complete",
+                "--map",
+                str(args.map),
                 "--expert-quant",
                 args.expert_quant,
             ]

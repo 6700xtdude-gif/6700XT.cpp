@@ -345,6 +345,35 @@ int main() {
     std::printf("[m4fix] SKIP real L0+L1 VRAM check (stores missing)\n");
   }
 
+  // ---------------------------------------------------------------- 7. PLE is not optional
+  // A PLE layer served without its row store loads and generates plausible text while
+  // missing 102.47 GB (28.5%) of the model. The graph must refuse rather than skip it.
+  // Uses the synthetic store from check 6, which genuinely has both layers plus PLE and
+  // therefore reaches the PLE branch instead of failing earlier on a missing file.
+  {
+    const std::string synth_store = work + "/store";
+    if (std::filesystem::exists(synth_store + "/layer1.n22") &&
+        std::filesystem::exists(synth_store + "/globals.n22")) {
+      GraphModel gm;
+      GraphModel::Config pc;
+      pc.spec_path = work + "/tiny_ple.model_spec.json";
+      pc.store_dir = synth_store;
+      pc.ple_path = "";  // deliberately absent
+      pc.hot_experts_per_layer = 4;
+      pc.max_seq = 64;
+      pc.require_complete = true;
+      std::string perr;
+      const bool refused = !gm.Init(pc, perr);
+      if (!refused) std::printf("[m4fix]   PLE-less init was ACCEPTED\n");
+      else if (perr.find("requires PLE") == std::string::npos)
+        std::printf("[m4fix]   refused for the wrong reason: %s\n", perr.c_str());
+      all_ok &= Check(refused && perr.find("requires PLE") != std::string::npos,
+                      "Init refuses a PLE layer with no ple_path (no silent 28.5% drop)");
+    } else {
+      std::printf("[m4fix] SKIP PLE-required check (synthetic store missing)\n");
+    }
+  }
+
   std::printf("\n[m4fix] %d/%d checks\n", g_pass, g_total);
   std::printf("[m4fix] %s\n", all_ok ? "PASS" : "FAIL");
   return all_ok ? 0 : 1;

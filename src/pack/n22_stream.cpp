@@ -150,6 +150,18 @@ bool N22FileReader::Open(const std::string& path, std::string& err, bool require
     return false;
   }
   if (header_.toc_offset + header_.toc_bytes > file_size_) { err = "TOC outside file"; return false; }
+  // Same consistency rule as LoadN22File, and again before the resize: a corrupt
+  // record count must not be able to size the entries vector.
+  if (header_.toc_offset < sizeof(N22FileHeader) ||
+      header_.toc_bytes > file_size_ - header_.toc_offset) {
+    err = "TOC outside file";
+    return false;
+  }
+  if (static_cast<uint64_t>(header_.num_records) * sizeof(N22RecordEntry) != header_.toc_bytes) {
+    err = "TOC size does not match record count: " + std::to_string(header_.toc_bytes) +
+          " bytes for " + std::to_string(header_.num_records) + " records";
+    return false;
+  }
   if (header_.data_offset > file_size_) { err = "data offset outside file"; return false; }
 
   entries_.resize(header_.num_records);

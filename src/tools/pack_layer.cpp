@@ -7,7 +7,7 @@
 // Usage:
 //   n22_pack_layer <model_spec.json> <layer_index> <shards_dir> <headers_dir>
 //                  <out.n22> [--complete] [--experts A-B] [--delete-shards]
-//                  [--allow-missing] [--json report.json]
+//                  [--allow-missing] [--json report.json] [--map map.json]
 //
 // Shard discovery reads the cached header JSONs and looks for the layer prefix as
 // a quoted key, so no full JSON parse and no index file are needed.
@@ -19,6 +19,7 @@
 #include "pack/shard_pack.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -59,7 +60,7 @@ int wmain(int argc, wchar_t** argv) {
         "usage: n22_pack_layer <model_spec.json> <layer_index> <shards_dir> <headers_dir>\n"
         "                      <out.n22> [--complete] [--experts A-B] [--expert-quant hot|cold]\n"
         "                      [--cold-after N] [--toc-slots N] [--delete-shards]\n"
-        "                      [--allow-missing] [--json report.json]\n");
+        "                      [--allow-missing] [--json report.json] [--map map.json]\n");
     return 2;
   }
   const std::string spec_path = Narrow(argv[1]);
@@ -72,7 +73,7 @@ int wmain(int argc, wchar_t** argv) {
   opts.layer_prefix = "model.language_model.layers." + std::to_string(layer) + ".";
   bool mark_complete = false, delete_shards = false, allow_missing = false;
   uint64_t toc_slots = 4096ull;
-  std::string json_path;
+  std::string json_path, map_path;
   for (int i = 6; i < argc; ++i) {
     const std::string a = Narrow(argv[i]);
     if (a == "--complete") {
@@ -98,6 +99,8 @@ int wmain(int argc, wchar_t** argv) {
       toc_slots = std::stoull(Narrow(argv[++i]));
     } else if (a == "--json" && i + 1 < argc) {
       json_path = Narrow(argv[++i]);
+    } else if (a == "--map" && i + 1 < argc) {
+      map_path = Narrow(argv[++i]);
     } else {
       std::printf("[layer] FAIL: unknown argument %s\n", a.c_str());
       return 2;
@@ -153,6 +156,63 @@ int wmain(int argc, wchar_t** argv) {
 
   std::printf("[layer] layer %u (%s) spans %zu of %u shards\n", layer, opts.layer_prefix.c_str(),
               needed.size(), total_shards);
+
+  // ---------------------------------------------------------------- certification
+  // The header scan can only see shards whose header file is present, so a missing
+  // header makes a shard invisible: `missing` stays empty and --complete would mark a
+  // partial store as whole. With --map the expected shard set and the true shard count
+  // come from the authoritative tensor map, and the two must agree exactly.
+  if (!map_path.empty()) {
+    std::ifstream mf(map_path, std::ios::binary);
+    if (!mf) {
+      std::printf("[layer] FAIL: cannot open map %s\n", map_path.c_str());
+      return 1;
+    }
+    const std::string text((std::istreambuf_iterator<char>(mf)), std::istreambuf_iterator<char>());
+    std::vector<uint32_t> expected;
+    uint32_t map_total = 0;
+    size_t pos = 0;
+    while ((pos = text.find(needle, pos)) != std::string::npos) {
+      const size_t endq = text.find('"', pos + 1);
+      if (endq == std::string::npos) break;
+      const std::string key = text.substr(pos + 1, endq - pos - 1);
+      pos = endq + 1;
+      if (key.find("ngram_embedding") != std::string::npos) continue;
+      const size_t sh = text.find("\"shard\": \"model-", endq);
+      if (sh == std::string::npos) break;
+      size_t z = sh + 16;
+      const size_t z0 = z;
+      while (z < text.size() && std::isdigit(static_cast<unsigned char>(text[z]))) ++z;
+      if (z0 == z) break;
+      expected.push_back(static_cast<uint32_t>(std::stoul(text.substr(z0, z - z0))));
+      // `-of-NNNNN` gives the true shard count, which the header scan cannot know.
+      if (text.compare(z, 4, "-of-") == 0) {
+        size_t t = z + 4;
+        const size_t t0 = t;
+        while (t < text.size() && std::isdigit(static_cast<unsigned char>(text[t]))) ++t;
+        if (t0 != t) {
+          map_total = static_cast<uint32_t>(std::stoul(text.substr(t0, t - t0)));
+        }
+      }
+    }
+    std::sort(expected.begin(), expected.end());
+    expected.erase(std::unique(expected.begin(), expected.end()), expected.end());
+    if (expected != needed) {
+      std::printf("[layer] FAIL: header cache and map disagree on this layer's shards\n");
+      std::printf("[layer]   headers:");
+      for (uint32_t n : needed) std::printf(" %05u", n);
+      std::printf("\n[layer]   map    :");
+      for (uint32_t n : expected) std::printf(" %05u", n);
+      std::printf("\n[layer]   a missing header makes a shard invisible; fix the header cache "
+                  "rather than certifying this store\n");
+      return 1;
+    }
+    if (map_total != 0) total_shards = map_total;
+  } else if (mark_complete) {
+    std::printf("[layer] FAIL: --complete requires --map, so completeness is certified against "
+                "the tensor map rather than against whichever headers happen to be cached\n");
+    return 1;
+  }
 
   std::vector<uint32_t> present, missing;
   for (uint32_t idx : needed) {

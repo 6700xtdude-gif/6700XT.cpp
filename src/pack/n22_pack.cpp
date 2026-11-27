@@ -340,13 +340,39 @@ bool LoadN22File(const std::string& path, N22LoadedFile& out, std::string& err,
     err = "refusing to load partial .n22 (kN22FlagComplete not set): " + path;
     return false;
   }
+  // The TOC must lie inside the file and describe exactly as many records as the
+  // header claims. Both checks run before the resize, so a corrupt record count
+  // cannot drive a huge allocation, and a TOC pointing past the end cannot be
+  // memcpy'd from outside the blob.
+  {
+    const uint64_t entry_sz = sizeof(N22RecordEntry);
+    const uint64_t toc_off = out.header.toc_offset;
+    const uint64_t toc_len = out.header.toc_bytes;
+    if (toc_off < sizeof(N22FileHeader) || toc_off > sz || toc_len > sz - toc_off) {
+      out.blob.clear();
+      err = "TOC outside the file: offset " + std::to_string(toc_off) + " + " +
+            std::to_string(toc_len) + " bytes, file is " + std::to_string(sz);
+      return false;
+    }
+    if (static_cast<uint64_t>(out.header.num_records) * entry_sz != toc_len) {
+      out.blob.clear();
+      err = "TOC size " + std::to_string(toc_len) + " does not match " +
+            std::to_string(out.header.num_records) + " records of " + std::to_string(entry_sz);
+      return false;
+    }
+  }
   out.entries.resize(out.header.num_records);
   std::memcpy(out.entries.data(), out.blob.data() + out.header.toc_offset,
               static_cast<size_t>(out.header.toc_bytes));
   out.index_by_name.clear();
   for (size_t i = 0; i < out.entries.size(); ++i) {
     const auto& e = out.entries[i];
-    if (e.file_offset + e.record_bytes > sz) { err = "Record out of bounds"; return false; }
+    // Overflow-safe: file_offset + record_bytes can wrap on a corrupt entry.
+    if (e.file_offset < out.header.data_offset || e.file_offset > sz ||
+        e.record_bytes > sz - e.file_offset) {
+      err = "Record out of bounds";
+      return false;
+    }
     uint64_t h = Fnv1a64(out.blob.data() + e.file_offset, static_cast<size_t>(e.record_bytes));
     if (h != e.fnv1a_64) { err = std::string("Hash mismatch on ") + e.name; return false; }
     out.index_by_name.emplace(std::string(e.name), i);

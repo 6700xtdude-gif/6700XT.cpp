@@ -330,7 +330,14 @@ bool GraphModel::InitFromStore(const Config& cfg, std::string& err) {
     const bool is_ple =
         std::find(sp_.ple_layer_ids.begin(), sp_.ple_layer_ids.end(), li + 1u) !=
         sp_.ple_layer_ids.end();
-    if (is_ple && !cfg.ple_path.empty()) {
+    // A PLE layer without its 102.47 GB table produces a model that loads and generates
+    // plausible text while missing 28.5% of its parameters. Refuse instead of skipping.
+    if (is_ple && cfg.ple_path.empty()) {
+      err = "layer " + std::to_string(li) + " requires PLE but no ple_path is configured; "
+            "serving without it silently drops 102.47 GB (28.5%) of the model";
+      return false;
+    }
+    if (is_ple) {
       if (!ple_reader_.Open(cfg.ple_path, err)) return false;
       std::vector<uint64_t> mults, vsizes, offsets;
       if (!ReadI64N22Record(pkg->n22, "ple.ple_embedding.layer_multipliers", mults, err) ||
