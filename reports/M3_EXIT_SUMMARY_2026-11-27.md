@@ -4,8 +4,10 @@
 **Governing spec:** `SPEC-002-taylormade.md`
 **Date:** 2026-11-27
 **Author:** agent (Staff Engineer)
-**Status:** **M3 mechanisms COMPLETE · M3 exit gate NOT MET** (Gates 1–3 require M4 weights)
-**Sign-off:** pending `6700XT`
+**Status:** **M3 mechanisms APPROVED (`6700XT`, 2026-11-27) · exit gate deferred to M4 by approval**
+**Approval:** `approved_by: 6700XT` · `approved_at: 2026-11-27` · `approval_note: "Approved all four
+sign-off items: mechanisms as recorded, the two corrections, deferral of Gates 1-3 to M4, and
+authorisation to begin the M4 store build."`
 
 Labels follow the ENDO contract: `observed` = measured here with a committed artifact, `documented` =
 vendor/upstream, `inferred` = derived from observed + documented, `hypothesis` = untested.
@@ -122,11 +124,13 @@ missing exclusions), host uptime `>= 30 min`, `0` competing GPU compute.
 
 ---
 
-## 8. Sign-off (Human Gate — `6700XT` only)
+## 8. Sign-off (Human Gate — `6700XT` only) — **APPROVED 2026-11-27**
 
-- [ ] M3 mechanisms accepted as recorded
-- [ ] Corrections in §3 acknowledged (1.48× → 1.20×; 22.4 tok/s withdrawn)
-- [ ] M3 exit gate accepted as **not met**, with Gates 1–3 deferred to M4
-- [ ] Authorised to begin M4 store build
+- [x] M3 mechanisms accepted as recorded
+- [x] Corrections in §3 acknowledged (1.48× → 1.20×; 22.4 tok/s withdrawn)
+- [x] M3 exit gate accepted as **not met**, with Gates 1–3 deferred to M4
+- [x] Authorised to begin M4 store build
 
-`approved_by:` __________  `approved_at:` __________  `approval_note:` ______________________
+`approved_by:` **6700XT**  `approved_at:` **2026-11-27**  `approval_note:` "Approved all four sign-off
+items: mechanisms as recorded, the two corrections, deferral of Gates 1-3 to M4, and authorisation to
+begin the M4 store build."
