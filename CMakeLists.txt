@@ -191,3 +191,8 @@ add_executable(n22_m38_attn_cost
 tm_dx12_target(n22_m38_attn_cost)
 target_compile_options(n22_m38_attn_cost PRIVATE /arch:AVX2)
 target_link_libraries(n22_m38_attn_cost PRIVATE bcrypt)
+
+# Tokenizer oracle test
+add_executable(n22_tok_test src/bench/tok_test.cpp src/core/tokenizer.cpp)
+target_include_directories(n22_tok_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_compile_options(n22_tok_test PRIVATE /W4 /permissive- /utf-8 /EHsc)

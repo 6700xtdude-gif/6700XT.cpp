@@ -279,13 +279,19 @@ uv run --no-project python .\scripts\fetch_tokenizer.py
 | Asset | Status |
 | :--- | :--- |
 | `tokenizer.json` (Qwen3.8-Flash-Next) | fetched, `12,809,320 B`, SHA-256 `0997f410…b9f3`, BPE `248044` vocab / `247587` merges |
-| Reference encodings | `specs/tokenizer_vectors.json` — 6 strings with HF-verified ids, all round-trip exact |
-| Normalizer / pre-tokenizer / decoder | `NFC` / `Split(Regex) + ByteLevel` / `ByteLevel` |
+| Reference encodings | `specs/tokenizer_vectors.txt` (6 curated) + `specs/tokenizer_vectors_extra.txt` (78 generated) |
+| **C++ tokenizer** | `src/core/tokenizer.{h,cpp}` — **`6/6` and `78/78` exact** vs HF, decode round-trips on all of them |
+| Sampler / server | not built |
 | Model weights | **missing** — M4 (~360 GB) |
 
-**Not built yet:** the C++ BPE tokenizer (needs a Unicode category table for the `\p{L}\p{M}\p{N}`
-regex split), the sampler (`seed = 6700`), and `n22_serve` with `/v1/chat/completions`. **The gate is
-not closed.** The tokenizer is gitignored; `scripts/fetch_tokenizer.py` reproduces and verifies it.
+The port reproduces the Qwen `Split` regex for ASCII, including its backtracking behaviour on
+`\s+(?!\S)` (a run followed by text yields all but its last whitespace character — that one detail was
+the difference between 5/6 and 6/6). `scripts/build_tokenizer_txt.py` flattens `tokenizer.json` into
+`vocab.txt` / `merges.txt` / `specials.txt` so the engine needs no JSON parser.
+
+**Known gap:** non-ASCII letters and combining marks are not classified yet, so they fall through to the
+punctuation rule. All recorded vectors are ASCII; Unicode text is unverified.
+
 
 ### Fixed on the way: AVX2 worker-pool hang (`Observed`)
 
