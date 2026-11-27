@@ -1,21 +1,18 @@
-// Taylormade M3.3 — Two-token interleave (SPEC-002 §7 M3).
+// Taylormade M3.3 — N-stream interleave scaling probe (SPEC-002 §7 M3).
 //
-// The M3.2 clock-ramp probe showed a 4.36x penalty when the GPU idles before a
-// dispatch. With the split-plane schedule the GPU sits idle ~0.75 ms/layer while
-// the AVX2 experts finish, so every following kernel pays the ramp again.
+// M3.2 showed a 4.36x penalty when the GPU idles before a dispatch, because the
+// split-plane schedule parks the GPU while the AVX2 experts finish. M3.3 keeps N
+// independent token streams in flight so one stream's dense pass covers another
+// stream's expert wait.
 //
-// This keeps two independent token streams in flight and staggers them so one
-// stream's dense pass always covers the other stream's expert wait:
+// Per layer, streams are visited in order:
+//     [retire this stream if it is still in flight]   <- N == 1 only
+//     dense(s, L)                                      <- overlaps pending batch
+//     retire(pending)   = wait experts + combine + read back
+//     start experts(s, L)                              <- single shared AVX2 pool
 //
-//   A dense(L)            [overlaps B experts of L-1]
-//   A experts(L)  -> GPU submit
-//   B wait + combine(L-1)
-//   B dense(L)            [overlaps A experts]
-//   B experts(L)  -> GPU submit
-//   A wait + combine(L)
-//
-// Per-token arithmetic is untouched, so every stream must produce exactly the
-// hash it produces when run alone (hard gate, invariant I7).
+// Arithmetic per stream is untouched, so every stream must hash exactly as it does
+// when run alone (invariant I7). The binary measures N = 1, 2, 4 in one process.
 
 #include "core/layer_runtime.h"
 
@@ -29,6 +26,7 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -111,39 +109,48 @@ int wmain(int argc, wchar_t** argv) {
 
   std::vector<uint32_t> hot_gdn(l0_exps.begin(), l0_exps.begin() + kHotGpu);
   std::vector<uint32_t> hot_qsa(l3_exps.begin(), l3_exps.begin() + kHotGpu);
-
-  // Two independent streams => separate KV / GDN state per stream, shared weights.
-  TaylormadeLayerRunner gdn_a, qsa_a, gdn_b, qsa_b;
-  auto init_stream = [&](TaylormadeLayerRunner& g, TaylormadeLayerRunner& q) {
-    if (!g.Init(&dx, &cpu, sp, LayerType::LinearAttention, &pkg_gdn, hot_gdn, kMaxSeq) ||
-        !q.Init(&dx, &cpu, sp, LayerType::IndexedAttention, &pkg_qsa, hot_qsa, kMaxSeq)) {
-      fprintf(stderr, "Runner::Init failed\n");
-      return false;
-    }
-    g.SetExpertSubsetMode(true);
-    q.SetExpertSubsetMode(true);
-    g.SetExpertAvailableMask(l0_exps);
-    q.SetExpertAvailableMask(l3_exps);
-    std::vector<float> zero(sp.hc_hidden_size(), 0.0f);
-    g.UploadHyper(zero);
-    q.UploadHyper(zero);
-    g.ResetState();
-    q.ResetState();
-    return true;
-  };
-  if (!init_stream(gdn_a, qsa_a) || !init_stream(gdn_b, qsa_b)) return 1;
-
   const std::vector<LayerType>& sched = sp.layer_types;
+  constexpr uint32_t kMaxStreams = 4;
+
+  auto make_input = [&](uint32_t tok) {
+    std::vector<float> h(sp.hc_hidden_size());
+    for (size_t i = 0; i < h.size(); ++i)
+      h[i] = 0.02f * std::sin(static_cast<float>((i + tok * 97u) * 13u + 6700u));
+    return h;
+  };
 
   struct Stream {
     TaylormadeLayerRunner* gdn = nullptr;
     TaylormadeLayerRunner* qsa = nullptr;
     std::vector<float> hstate;
     RoutingInfo ri;
-    TaylormadeLayerRunner* inflight = nullptr;  // runner whose expert batch is still running
-    TaylormadeLayerRunner* prev = nullptr;      // runner that produced the current hyper
-    bool pending_combine = false;
+    TaylormadeLayerRunner* prev = nullptr;
   };
+
+  std::vector<std::unique_ptr<TaylormadeLayerRunner>> gdn_pool, qsa_pool;
+  std::vector<Stream> streams(kMaxStreams);
+  for (uint32_t i = 0; i < kMaxStreams; ++i) {
+    gdn_pool.push_back(std::make_unique<TaylormadeLayerRunner>());
+    qsa_pool.push_back(std::make_unique<TaylormadeLayerRunner>());
+    TaylormadeLayerRunner* g = gdn_pool.back().get();
+    TaylormadeLayerRunner* q = qsa_pool.back().get();
+    if (!g->Init(&dx, &cpu, sp, LayerType::LinearAttention, &pkg_gdn, hot_gdn, kMaxSeq) ||
+        !q->Init(&dx, &cpu, sp, LayerType::IndexedAttention, &pkg_qsa, hot_qsa, kMaxSeq)) {
+      fprintf(stderr, "Runner::Init failed for stream %u\n", i);
+      return 1;
+    }
+    g->SetExpertSubsetMode(true);
+    q->SetExpertSubsetMode(true);
+    g->SetExpertAvailableMask(l0_exps);
+    q->SetExpertAvailableMask(l3_exps);
+    std::vector<float> zero(sp.hc_hidden_size(), 0.0f);
+    g->UploadHyper(zero);
+    q->UploadHyper(zero);
+    streams[i].gdn = g;
+    streams[i].qsa = q;
+    streams[i].hstate = make_input(i);
+  }
+
   auto runner_for = [&](Stream& s, size_t li) {
     return (sched[li] == LayerType::LinearAttention) ? s.gdn : s.qsa;
   };
@@ -157,137 +164,117 @@ int wmain(int argc, wchar_t** argv) {
     dx.Transition(to.b_hyper, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
   };
 
-  auto make_input = [&](uint32_t tok) {
-    std::vector<float> h(sp.hc_hidden_size());
-    for (size_t i = 0; i < h.size(); ++i)
-      h[i] = 0.02f * std::sin(static_cast<float>((i + tok * 97u) * 13u + 6700u));
-    return h;
-  };
-
-  // --- reference: one token at a time, 3 phases, no overlap ------------------
-  auto run_solo = [&](Stream& s, uint32_t tok) {
-    s.prev = nullptr;
-    for (size_t li = 0; li < sched.size(); ++li) {
-      TaylormadeLayerRunner* r = runner_for(s, li);
-      if (s.prev == nullptr) r->UploadHyper(s.hstate);
-      dx.BeginList();
-      if (s.prev != nullptr && s.pending_combine) {
-        s.prev->EmitResidualCombine(false);
-        if (s.prev != r) copy_hyper(*s.prev, *r);
-      }
-      r->EmitDenseAndRouter(tok);
-      dx.SubmitAndWait();
-      RoutingInfo ri = r->ReadRouting();
-      r->BeginExpertPass(ri);
-      dx.BeginList(); r->EmitExpertPass(); dx.SubmitAndWait(); r->WaitExperts();
-      s.pending_combine = true;
-      s.prev = r;
-    }
-    dx.BeginList(); s.prev->EmitResidualCombine(true); dx.SubmitAndWait();
-    s.hstate = s.prev->ReadHyper();
-    s.pending_combine = false;
-  };
-
-  // --- interleaved: each stream's dense pass covers the other's expert batch ---
-  auto prep_hyper = [&](Stream& s, TaylormadeLayerRunner* r) {
-    if (s.prev == nullptr) {
-      r->UploadHyper(s.hstate);
-    } else if (s.prev != r) {
-      dx.BeginList(); copy_hyper(*s.prev, *r); dx.SubmitAndWait();
-    }
-  };
-
-  auto run_pair = [&](Stream& a, Stream& b, uint32_t tok_a, uint32_t tok_b) {
-    a.prev = nullptr; b.prev = nullptr;
-    a.inflight = nullptr; b.inflight = nullptr;
-    a.pending_combine = false; b.pending_combine = false;
-    for (size_t li = 0; li < sched.size(); ++li) {
-      TaylormadeLayerRunner* ra = runner_for(a, li);
-      TaylormadeLayerRunner* rb = runner_for(b, li);
-
-      // 1. A dense — overlaps B's expert batch from the previous layer.
-      prep_hyper(a, ra);
-      dx.BeginList(); ra->EmitDenseAndRouter(tok_a); dx.SubmitAndWait();
-      a.ri = ra->ReadRouting();
-
-      // 2. Retire B's previous layer (the CPU batch has had a full dense pass to finish).
-      if (b.inflight != nullptr) {
-        b.inflight->WaitExperts();
-        dx.BeginList(); b.prev->EmitResidualCombine(true); dx.SubmitAndWait();
-        b.hstate = b.prev->ReadHyper();
-        b.inflight = nullptr;
-      }
-
-      // 3. Start A's experts; the pool is free now.
-      ra->BeginExpertPass(a.ri);
-      dx.BeginList(); ra->EmitExpertPass(); dx.SubmitAndWait();
-      a.inflight = ra;
-
-      // 4. B dense — overlaps A's expert batch.
-      prep_hyper(b, rb);
-      dx.BeginList(); rb->EmitDenseAndRouter(tok_b); dx.SubmitAndWait();
-      b.ri = rb->ReadRouting();
-
-      // 5. Retire A's experts + combine.
-      ra->WaitExperts();
-      dx.BeginList(); ra->EmitResidualCombine(true); dx.SubmitAndWait();
-      a.hstate = ra->ReadHyper();
-      a.inflight = nullptr;
-      a.prev = ra;
-
-      // 6. Start B's experts — overlaps A's dense of the next layer.
-      rb->BeginExpertPass(b.ri);
-      dx.BeginList(); rb->EmitExpertPass(); dx.SubmitAndWait();
-      b.inflight = rb;
-      b.prev = rb;
-    }
-    b.inflight->WaitExperts();
-    dx.BeginList(); b.prev->EmitResidualCombine(true); dx.SubmitAndWait();
-    b.hstate = b.prev->ReadHyper();
-    b.inflight = nullptr;
-  };
-
-  // Determinism gate: each stream must match its solo hash exactly.
-  Stream ra{&gdn_a, &qsa_a, make_input(0)};
-  Stream rb{&gdn_b, &qsa_b, make_input(1)};
-  run_solo(ra, 0);
-  std::string solo_a = ComputeSha256Hex(ra.hstate.data(), ra.hstate.size() * 4ull);
-  run_solo(rb, 1);
-  std::string solo_b = ComputeSha256Hex(rb.hstate.data(), rb.hstate.size() * 4ull);
-
-  // reset both streams to a clean slate for the timing runs
   auto reset_all = [&]() {
-    gdn_a.ResetState(); qsa_a.ResetState(); gdn_b.ResetState(); qsa_b.ResetState();
+    for (uint32_t i = 0; i < kMaxStreams; ++i) {
+      gdn_pool[i]->ResetState();
+      qsa_pool[i]->ResetState();
+    }
   };
 
-  constexpr uint32_t kWarmPairs = 2, kPairs = 8;
-  std::vector<double> pair_ms;
-  reset_all();
-  double t_all0 = NowMs();
-  for (uint32_t i = 0; i < kWarmPairs + kPairs; ++i) {
-    ra.hstate = make_input(i * 2u);
-    rb.hstate = make_input(i * 2u + 1u);
-    double t0 = NowMs();
-    run_pair(ra, rb, i * 2u, i * 2u + 1u);
-    double dt = NowMs() - t0;
-    if (i >= kWarmPairs) pair_ms.push_back(dt);
-  }
-  double pair_median = [&] {
-    std::vector<double> v = pair_ms;
-    std::sort(v.begin(), v.end());
-    return v[v.size() / 2];
-  }();
-  double tok_s = 2000.0 / pair_median;
-  double per_token_ms = pair_median / 2.0;
+  // One round advances every active stream by exactly one token.
+  auto run_round = [&](const std::vector<uint32_t>& ids, uint32_t tok_base) {
+    int pending = -1;
+    TaylormadeLayerRunner* pending_runner = nullptr;
+    for (uint32_t id : ids) streams[id].prev = nullptr;
+    for (size_t li = 0; li < sched.size(); ++li) {
+      for (uint32_t k = 0; k < ids.size(); ++k) {
+        const uint32_t s = k;
+        Stream& st = streams[ids[k]];
+        TaylormadeLayerRunner* r = runner_for(st, li);
+        const uint32_t tok = tok_base + k;
 
-  // Hash check after the timed loop (fresh pair, compare against solo)
-  ra.hstate = make_input(0);
-  rb.hstate = make_input(1);
+        auto retire = [&](TaylormadeLayerRunner* wr, Stream& w) {
+          wr->WaitExperts();
+          dx.BeginList(); wr->EmitResidualCombine(true); dx.SubmitAndWait();
+          w.hstate = wr->ReadHyper();
+        };
+
+        if (pending == static_cast<int>(s)) {  // N == 1: nothing to overlap, retire first
+          retire(pending_runner, streams[ids[pending]]);
+          pending = -1;
+        }
+
+        // dense(s, li)
+        if (st.prev == nullptr) {
+          r->UploadHyper(st.hstate);
+        } else if (st.prev != r) {
+          dx.BeginList(); copy_hyper(*st.prev, *r); dx.SubmitAndWait();
+        }
+        dx.BeginList(); r->EmitDenseAndRouter(tok); dx.SubmitAndWait();
+        st.ri = r->ReadRouting();
+
+        if (pending >= 0) {
+          retire(pending_runner, streams[ids[pending]]);
+          pending = -1;
+        }
+
+        r->BeginExpertPass(st.ri);
+        dx.BeginList(); r->EmitExpertPass(); dx.SubmitAndWait();
+        pending = static_cast<int>(s);
+        pending_runner = r;
+        st.prev = r;
+      }
+    }
+    if (pending >= 0) {
+      Stream& w = streams[ids[pending]];
+      TaylormadeLayerRunner* wr = w.prev;
+      wr->WaitExperts();
+      dx.BeginList(); wr->EmitResidualCombine(true); dx.SubmitAndWait();
+      w.hstate = wr->ReadHyper();
+    }
+  };
+
+  // Reference hashes: each stream run alone, positions 0..3.
   reset_all();
-  run_pair(ra, rb, 0, 1);
-  std::string pair_a = ComputeSha256Hex(ra.hstate.data(), ra.hstate.size() * 4ull);
-  std::string pair_b = ComputeSha256Hex(rb.hstate.data(), rb.hstate.size() * 4ull);
-  (void)t_all0;
+  std::vector<std::string> solo_hash(kMaxStreams);
+  for (uint32_t i = 0; i < kMaxStreams; ++i) {
+    streams[i].hstate = make_input(i);
+    streams[i].prev = nullptr;
+    run_round({i}, i);  // one stream, tok = i
+    solo_hash[i] = ComputeSha256Hex(streams[i].hstate.data(), streams[i].hstate.size() * 4ull);
+  }
+
+  struct NRes {
+    uint32_t n = 0;
+    double ms_round = 0.0, ms_per_token = 0.0, tok_s_agg = 0.0, tok_s_per_stream = 0.0;
+    bool deterministic = false;
+  };
+  std::vector<NRes> results;
+  constexpr uint32_t kWarm = 2, kRounds = 6;
+
+  for (uint32_t n : {1u, 2u, 4u}) {
+    reset_all();
+    for (uint32_t i = 0; i < n; ++i) streams[i].hstate = make_input(i);
+    std::vector<double> rounds;
+    for (uint32_t r = 0; r < kWarm + kRounds; ++r) {
+      double t0 = NowMs();
+      run_round(n == 1 ? std::vector<uint32_t>{0} : n == 2 ? std::vector<uint32_t>{0, 1} : std::vector<uint32_t>{0, 1, 2, 3}, r * n);
+      double dt = NowMs() - t0;
+      if (r >= kWarm) rounds.push_back(dt);
+    }
+    std::sort(rounds.begin(), rounds.end());
+    NRes res;
+    res.n = n;
+    res.ms_round = rounds[rounds.size() / 2];
+    res.ms_per_token = res.ms_round / static_cast<double>(n);
+    res.tok_s_agg = 1000.0 * static_cast<double>(n) / res.ms_round;
+    res.tok_s_per_stream = 1000.0 / res.ms_round;
+
+    // Determinism: a fresh round must reproduce every solo hash.
+    reset_all();
+    for (uint32_t i = 0; i < n; ++i) streams[i].hstate = make_input(i);
+    run_round(n == 1 ? std::vector<uint32_t>{0} : n == 2 ? std::vector<uint32_t>{0, 1} : std::vector<uint32_t>{0, 1, 2, 3}, 0);
+    bool ok = true;
+    for (uint32_t i = 0; i < n; ++i) {
+      std::string h = ComputeSha256Hex(streams[i].hstate.data(), streams[i].hstate.size() * 4ull);
+      if (h != solo_hash[i]) ok = false;
+    }
+    res.deterministic = ok;
+    results.push_back(res);
+    printf("[M3.3] N=%u  %.3f ms/token  %.2f tok/s aggregate  %.2f tok/s per stream  %s\n", n,
+           res.ms_per_token, res.tok_s_agg, res.tok_s_per_stream,
+           ok ? "bit-identical" : "HASH MISMATCH");
+  }
 
   fs::create_directories(fs::path(out_path).parent_path());
   time_t now = time(nullptr);
@@ -295,12 +282,6 @@ int wmain(int argc, wchar_t** argv) {
   double uptime_min = static_cast<double>(GetTickCount64()) / 60000.0;
   double vram_ded = 0.0, vram_sha = 0.0;
   dx.QueryVram(vram_ded, vram_sha);
-
-  printf("\n[M3.3] two-token interleave: %.3f ms per token (%.3f ms/pair) => %.2f tok/s aggregate\n",
-         per_token_ms, pair_median, tok_s);
-  printf("       determinism: stream A %s | stream B %s\n",
-         pair_a == solo_a ? "BIT-IDENTICAL to solo" : "MISMATCH",
-         pair_b == solo_b ? "BIT-IDENTICAL to solo" : "MISMATCH");
 
   std::ofstream jf(out_path, std::ios::binary);
   jf << "{\n"
@@ -311,19 +292,25 @@ int wmain(int argc, wchar_t** argv) {
      << ", \"vram_dedicated_mib\": " << vram_ded
      << ", \"vram_shared_mib\": " << vram_sha
      << ", \"vram_under_10800_mib\": " << (vram_ded < 10800.0 ? "true" : "false") << "},\n"
-     << "  \"config\": {\"layers\": " << sched.size() << ", \"streams\": 2, \"hot_gpu\": " << kHotGpu
+     << "  \"config\": {\"layers\": " << sched.size() << ", \"hot_gpu\": " << kHotGpu
      << ", \"cpu_experts_per_tok\": " << (sp.num_experts_per_tok - kHotGpu)
-     << ", \"warmup_pairs\": " << kWarmPairs << ", \"measured_pairs\": " << kPairs << "},\n"
-     << "  \"interleaved\": {\"ms_per_token\": " << per_token_ms
-     << ", \"ms_per_pair\": " << pair_median
-     << ", \"tok_s_aggregate\": " << tok_s
-     << ", \"per_layer_ms\": " << (per_token_ms / static_cast<double>(sched.size())) << "},\n"
-     << "  \"determinism\": {\"solo_hash_a\": \"" << solo_a << "\", \"pair_hash_a\": \"" << pair_a
-     << "\", \"solo_hash_b\": \"" << solo_b << "\", \"pair_hash_b\": \"" << pair_b
-     << "\", \"stream_a_matches_solo\": " << (pair_a == solo_a ? "true" : "false")
-     << ", \"stream_b_matches_solo\": " << (pair_b == solo_b ? "true" : "false") << "}\n"
-     << "}\n";
+     << ", \"warmup_rounds\": " << kWarm << ", \"measured_rounds\": " << kRounds << "},\n"
+     << "  \"scaling\": [\n";
+  for (size_t i = 0; i < results.size(); ++i) {
+    const NRes& r = results[i];
+    jf << "    {\"streams\": " << r.n << ", \"ms_per_token\": " << r.ms_per_token
+       << ", \"ms_per_round\": " << r.ms_round << ", \"tok_s_aggregate\": " << r.tok_s_agg
+       << ", \"tok_s_per_stream\": " << r.tok_s_per_stream
+       << ", \"deterministic\": " << (r.deterministic ? "true" : "false") << "}"
+       << (i + 1 < results.size() ? "," : "") << "\n";
+  }
+  jf << "  ],\n  \"solo_hashes\": [";
+  for (uint32_t i = 0; i < kMaxStreams; ++i)
+    jf << "\"" << solo_hash[i] << "\"" << (i + 1 < kMaxStreams ? ", " : "");
+  jf << "]\n}\n";
 
   printf("[M3.3] Report -> %s\n", out_path.c_str());
-  return (pair_a == solo_a && pair_b == solo_b) ? 0 : 4;
+  for (const auto& r : results)
+    if (!r.deterministic) return 4;
+  return 0;
 }

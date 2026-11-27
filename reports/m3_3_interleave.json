@@ -1,9 +1,13 @@
 {
   "tool": "Taylormade n22_m33_interleave",
-  "timestamp_local": "2026-11-27T13:21:16",
+  "timestamp_local": "2026-11-27T13:26:17",
   "spec_sha256": "b902f63f9c600bd809652f73b71a61e3c90dfcfaea2d2d5011296c91e53f51cd",
-  "i5_preflight": {"host_uptime_min": 2854.99, "vram_dedicated_mib": 481.242, "vram_shared_mib": 1.54297, "vram_under_10800_mib": true},
-  "config": {"layers": 48, "streams": 2, "hot_gpu": 3, "cpu_experts_per_tok": 7, "warmup_pairs": 2, "measured_pairs": 8},
-  "interleaved": {"ms_per_token": 65.4199, "ms_per_pair": 130.84, "tok_s_aggregate": 15.2859, "per_layer_ms": 1.36291},
-  "determinism": {"solo_hash_a": "d58d9944160391272dbbeb0222f05bef273e12b229c919af3342cff22f115bd0", "pair_hash_a": "d58d9944160391272dbbeb0222f05bef273e12b229c919af3342cff22f115bd0", "solo_hash_b": "2f4e6e004cb7246a74c1199df1f55630c1902f2b539266dca7bf38f2fd828b87", "pair_hash_b": "2f4e6e004cb7246a74c1199df1f55630c1902f2b539266dca7bf38f2fd828b87", "stream_a_matches_solo": true, "stream_b_matches_solo": true}
+  "i5_preflight": {"host_uptime_min": 2860, "vram_dedicated_mib": 491.266, "vram_shared_mib": 1.76172, "vram_under_10800_mib": true},
+  "config": {"layers": 48, "hot_gpu": 3, "cpu_experts_per_tok": 7, "warmup_rounds": 2, "measured_rounds": 6},
+  "scaling": [
+    {"streams": 1, "ms_per_token": 177.311, "ms_per_round": 177.311, "tok_s_aggregate": 5.63981, "tok_s_per_stream": 5.63981, "deterministic": true},
+    {"streams": 2, "ms_per_token": 61.915, "ms_per_round": 123.83, "tok_s_aggregate": 16.1512, "tok_s_per_stream": 8.07559, "deterministic": true},
+    {"streams": 4, "ms_per_token": 66.7749, "ms_per_round": 267.1, "tok_s_aggregate": 14.9757, "tok_s_per_stream": 3.74392, "deterministic": true}
+  ],
+  "solo_hashes": ["d58d9944160391272dbbeb0222f05bef273e12b229c919af3342cff22f115bd0", "2f4e6e004cb7246a74c1199df1f55630c1902f2b539266dca7bf38f2fd828b87", "2b91c3c360506d90cbf3436234459bbc5fefa49e2d3ab00107063f4483a3e1dc", "5be02e6d1a2bb6b9e90d5c7b911dc58fd3e84cdcbf1ad19beef7a2e8caa01feb"]
 }

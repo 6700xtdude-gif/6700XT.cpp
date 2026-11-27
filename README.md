@@ -100,32 +100,38 @@ merely slower — it drags the GPU down with it:
   the gap. That is token-level batching / MTP, not kernel tuning.
 
 
-### M3.3 — Two-token interleave (`Observed` 2026-11-27)
+### M3.3 — N-stream interleave scaling (`Observed` 2026-11-27)
 
 ```powershell
 .\build\n22_m33_interleave.exe reports\m3_3_interleave.json
 ```
 
-Pipelines two independent streams so one stream's dense pass covers the other's AVX2 expert wait:
+Pipelines N independent streams so one stream's dense pass covers another's AVX2 expert wait.
+The binary measures `N = 1, 2, 4` through the same code path:
 
 ```
-A dense(L)  -> A experts(L)  -> B dense(L) [overlaps A experts]
-            -> A wait+combine -> B experts(L) -> (next layer: A dense overlaps B experts)
+s dense(L) -> [retire pending: wait experts + combine] -> s experts(L)
+           -> next stream's dense(L) overlaps that expert batch
 ```
 
-| Config | ms/token | tok/s | vs solo |
-| :--- | ---: | ---: | ---: |
-| Solo S2 (split-plane) | `177.6` | `5.63` | 1.00× |
-| Two-token interleave | **`65.4`** | **`15.29`** aggregate | **2.72×** |
+| Streams | ms/token | tok/s aggregate | tok/s per stream | vs N=1 | Determinism |
+| ---: | ---: | ---: | ---: | ---: | :--- |
+| 1 | `177.3` | `5.64` | `5.64` | 1.00× | bit-identical |
+| **2** | **`61.9`** | **`16.15`** | **`8.08`** | **2.86×** | bit-identical |
+| 4 | `66.8` | `14.98` | `3.74` | 2.66× | bit-identical |
 
-- **Correctness:** both streams are **bit-identical** to their solo runs (`I7`), so the interleave
-  changes scheduling only, not arithmetic.
-- **The idle-gap thesis holds:** keeping the GPU fed recovers almost the entire `4.36×` clock-ramp
-  loss *without* moving a single expert out of DDR4.
-- **Read this number correctly:** `15.29 tok/s` is **aggregate throughput across two sequences**, i.e.
-  each stream advances at `7.64 tok/s`. It does **not** make a single conversation faster, so it is not
-  a `D2` pass. The same mechanism applied to one sequence is speculative/MTP verification — draft `k`
-  tokens, verify them in the pass that would otherwise be idle. That is the M4 lever.
+- **Correctness:** every stream hashes exactly to its solo run in all three configs (`I7`). The
+  interleave changes scheduling only.
+- **The idle-gap thesis holds:** keeping the GPU fed recovers almost the entire `4.36×` clock-ramp loss
+  *without* moving a single expert out of DDR4.
+- **It saturates at 2 and regresses at 4 (`observed`).** Four streams already exceed what the single
+  AVX2 pool can feed: expert batches serialise (`~0.75 ms` each), so extra streams add cache/state
+  pressure without adding overlap. **This is the number that bounds MTP `k`:** verify 2 draft tokens,
+  not 4, unless the CPU plane changes.
+- **Read the aggregate correctly:** `16.15 tok/s` is throughput across two sequences, so each advances
+  at `8.08 tok/s`. It is **not** a single-conversation `D2` pass. Applied to one sequence, the same
+  overlap is speculative/MTP verification — that is the M4 lever.
+
 
 ### Fixed on the way: AVX2 worker-pool hang (`Observed`)
 
