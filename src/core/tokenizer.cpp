@@ -2,6 +2,11 @@
 
 #include "core/unicode_class.h"
 
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -80,6 +85,31 @@ void AppendUtf8(std::string& out, uint32_t cp) {
     out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
     out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
   }
+}
+
+// Qwen's tokenizer normalizes to NFC before splitting. Windows ships an exact
+// implementation, so we do not carry decomposition/composition tables.
+std::string NfcNormalize(const std::string& in) {
+  if (in.empty()) return in;
+  int wlen = MultiByteToWideChar(CP_UTF8, 0, in.data(), static_cast<int>(in.size()), nullptr, 0);
+  if (wlen <= 0) return in;
+  std::wstring w(static_cast<size_t>(wlen), L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, in.data(), static_cast<int>(in.size()), w.data(), wlen);
+
+  int need = NormalizeString(NormalizationC, w.data(), wlen, nullptr, 0);
+  if (need <= 0) return in;
+  std::wstring norm(static_cast<size_t>(need), L'\0');
+  int got = NormalizeString(NormalizationC, w.data(), wlen, norm.data(), need);
+  if (got <= 0) return in;
+  norm.resize(static_cast<size_t>(got));
+
+  int blen = WideCharToMultiByte(CP_UTF8, 0, norm.data(), static_cast<int>(norm.size()), nullptr, 0,
+                                 nullptr, nullptr);
+  if (blen <= 0) return in;
+  std::string out(static_cast<size_t>(blen), '\0');
+  WideCharToMultiByte(CP_UTF8, 0, norm.data(), static_cast<int>(norm.size()), out.data(), blen,
+                      nullptr, nullptr);
+  return out;
 }
 
 struct Cp {
@@ -301,7 +331,8 @@ std::vector<uint32_t> Tokenizer::EncodePiece(const std::string& piece) const {
   return ids;
 }
 
-std::vector<uint32_t> Tokenizer::Encode(const std::string& text) const {
+std::vector<uint32_t> Tokenizer::Encode(const std::string& raw_text) const {
+  const std::string text = NfcNormalize(raw_text);
   std::vector<uint32_t> ids;
   size_t i = 0;
   std::string plain;

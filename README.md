@@ -307,10 +307,11 @@ the difference between 5/6 and 6/6). `scripts/build_tokenizer_txt.py` flattens `
 
 **Non-ASCII:** Unicode general-category tables (`L*`, `M*`, `N*`, White_Space) are generated into
 `src/core/unicode_class.h` by `scripts/gen_unicode_tables.py`, and the splitter works on codepoints.
-Oracle: **`18/20`** multilingual vectors exact (`specs/tokenizer_vectors_unicode.txt` — CJK, Cyrillic,
-Arabic, Devanagari, Greek, Hebrew, Thai, fullwidth, emoji). The two failures are **NFD input**
-(decomposed accents), because the port has no NFC normalizer; precomposed text is unaffected.
-Streaming deltas are now UTF-8 boundary-safe, so SSE frames never carry a split multi-byte sequence.
+**NFC normalization** is applied before splitting via the OS implementation (`NormalizeString`), matching
+Qwen's normalizer exactly. Oracles: **`6/6`**, **`78/78`**, and **`20/20`** multilingual
+(`specs/tokenizer_vectors*.txt` — CJK, Cyrillic, Arabic, Devanagari, Greek, Hebrew, Thai, fullwidth,
+emoji, NFD input). Streaming deltas are UTF-8 boundary-safe, so SSE frames never carry a split sequence.
+
 
 
 

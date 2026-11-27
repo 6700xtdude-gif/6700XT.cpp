@@ -54,11 +54,15 @@ int main(int argc, char** argv) {
     auto got = tok.Encode(text);
     std::string round = tok.Decode(got);
     bool ids_ok = (got == expected);
-    bool round_ok = (round == text);
+    // NFC is applied before encoding, so a decomposed (NFD) input decodes back to its
+    // composed form. Accept that, but require the decode to be stable under re-encoding.
+    bool round_exact = (round == text);
+    bool round_ok = round_exact || (tok.Encode(round) == got);
     ++total;
     if (ids_ok && round_ok) ++pass;
-    printf("  %-58s %s%s\n", ("\"" + text + "\"").c_str(), ids_ok ? "ids-ok" : "IDS-MISMATCH",
-           round_ok ? " round-ok" : " ROUND-MISMATCH");
+    printf("  %-58s %s%s%s\n", ("\"" + text + "\"").c_str(), ids_ok ? "ids-ok" : "IDS-MISMATCH",
+           round_ok ? " round-ok" : " ROUND-MISMATCH",
+           (round_ok && !round_exact) ? " (nfc-normalised)" : "");
     if (!ids_ok) {
       printf("      pieces  :");
       for (const auto& pc : tok.SplitPieces(text)) printf(" [%s]", pc.c_str());
