@@ -1,0 +1,32 @@
+{
+  "shard": "model-00001-of-00131.safetensors",
+  "model": "Qwen/Qwen3.8-Flash-Next",
+  "layer_prefix": "model.language_model.layers.0.",
+  "expert_quant": "hot",
+  "records": 13,
+  "f32_fallbacks": 1,
+  "source_bytes": 129126848,
+  "packed_bytes": 68763648,
+  "output_bytes": 68771840,
+  "output_fnv1a64": "ae906b4c907e96f4",
+  "structural_pass": 9,
+  "structural_total": 9,
+  "worst_quant_rel_l2": 7.541927e-03,
+  "worst_quant_cosine": 9.999716e-01,
+  "pass": true,
+  "tensors": [
+    {"name":"attn_hyper_connection.block_inject_weight.weight","role":"dense","quant":"Q8_G32","rows":4,"cols":10240,"source_bytes":81920,"packed_bytes":45056,"rel_l2":7.541927e-03,"cosine":9.999716e-01},
+    {"name":"attn_hyper_connection.hc_norm.weight","role":"norm","quant":"F32","rows":1,"cols":10240,"source_bytes":20480,"packed_bytes":40960,"rel_l2":0.000000e+00,"cosine":1.000000e+00},
+    {"name":"attn_hyper_connection.input_mix_weight_down.weight","role":"dense","quant":"Q8_G32","rows":320,"cols":10240,"source_bytes":6553600,"packed_bytes":3481600,"rel_l2":6.681607e-03,"cosine":9.999777e-01},
+    {"name":"attn_hyper_connection.input_mix_weight_up.weight","role":"dense","quant":"Q8_G32","rows":10240,"cols":320,"source_bytes":6553600,"packed_bytes":3481600,"rel_l2":6.520359e-03,"cosine":9.999787e-01},
+    {"name":"linear_attn.A_log","role":"norm","quant":"F32","rows":1,"cols":48,"source_bytes":96,"packed_bytes":4096,"rel_l2":0.000000e+00,"cosine":1.000000e+00},
+    {"name":"linear_attn.conv1d.weight","role":"dense","quant":"F32","rows":10240,"cols":4,"source_bytes":81920,"packed_bytes":163840,"rel_l2":0.000000e+00,"cosine":1.000000e+00},
+    {"name":"linear_attn.dt_bias","role":"norm","quant":"F32","rows":1,"cols":48,"source_bytes":96,"packed_bytes":4096,"rel_l2":0.000000e+00,"cosine":1.000000e+00},
+    {"name":"linear_attn.in_proj_a.weight","role":"dense","quant":"Q8_G32","rows":48,"cols":2560,"source_bytes":245760,"packed_bytes":131072,"rel_l2":6.218607e-03,"cosine":9.999807e-01},
+    {"name":"linear_attn.in_proj_b.weight","role":"dense","quant":"Q8_G32","rows":48,"cols":2560,"source_bytes":245760,"packed_bytes":131072,"rel_l2":6.433664e-03,"cosine":9.999793e-01},
+    {"name":"linear_attn.in_proj_qkv.weight","role":"dense","quant":"Q8_G32","rows":10240,"cols":2560,"source_bytes":52428800,"packed_bytes":27852800,"rel_l2":6.077493e-03,"cosine":9.999815e-01},
+    {"name":"linear_attn.in_proj_z.weight","role":"dense","quant":"Q8_G32","rows":6144,"cols":2560,"source_bytes":31457280,"packed_bytes":16711680,"rel_l2":5.880841e-03,"cosine":9.999827e-01},
+    {"name":"linear_attn.norm.weight","role":"norm","quant":"F32","rows":1,"cols":128,"source_bytes":256,"packed_bytes":4096,"rel_l2":0.000000e+00,"cosine":1.000000e+00},
+    {"name":"linear_attn.out_proj.weight","role":"dense","quant":"Q8_G32","rows":2560,"cols":6144,"source_bytes":31457280,"packed_bytes":16711680,"rel_l2":6.397925e-03,"cosine":9.999795e-01}
+  ]
+}

@@ -419,9 +419,38 @@ bool SafetensorsFile::ReadF32(const std::string& name, std::vector<float>& out, 
 bool SafetensorsFile::ReadTensorF32(const StTensor& t, std::vector<float>& out, std::string& err) const {
   std::vector<uint8_t> raw;
   if (!ReadRaw(t, raw, err)) return false;
-  out.resize(static_cast<size_t>(t.numel));
-  const uint8_t* p = raw.data();
-  switch (t.dtype) {
+  return ConvertToF32(t.dtype, raw.data(), raw.size(), out, err);
+}
+
+bool SafetensorsFile::ReadRawRange(const StTensor& t, uint64_t byte_offset, uint64_t byte_count,
+                                   std::vector<uint8_t>& out, std::string& err) const {
+  if (byte_offset > t.nbytes || byte_count > t.nbytes - byte_offset) {
+    err = "range outside tensor " + t.name;
+    return false;
+  }
+  std::ifstream ifs(path_, std::ios::binary);
+  if (!ifs) { err = "cannot open " + path_; return false; }
+  ifs.seekg(static_cast<std::streamoff>(data_start_ + t.begin + byte_offset), std::ios::beg);
+  if (!ifs) { err = "seek failed for " + t.name; return false; }
+  out.resize(static_cast<size_t>(byte_count));
+  if (byte_count &&
+      !ifs.read(reinterpret_cast<char*>(out.data()), static_cast<std::streamsize>(byte_count))) {
+    err = "short range read for " + t.name;
+    return false;
+  }
+  return true;
+}
+
+bool SafetensorsFile::ConvertToF32(StDtype dtype, const uint8_t* raw, size_t raw_bytes,
+                                   std::vector<float>& out, std::string& err) const {
+  const size_t elem = DtypeSize(dtype);
+  if (elem == 0 || raw_bytes % elem != 0) {
+    err = std::string("ConvertToF32: bad buffer for dtype ") + DtypeName(dtype);
+    return false;
+  }
+  out.resize(raw_bytes / elem);
+  const uint8_t* p = raw;
+  switch (dtype) {
     case StDtype::Bf16: {
       const uint16_t* s = reinterpret_cast<const uint16_t*>(p);
       for (size_t i = 0; i < out.size(); ++i) out[i] = Bf16ToF32(s[i]);
@@ -453,7 +482,7 @@ bool SafetensorsFile::ReadTensorF32(const StTensor& t, std::vector<float>& out, 
       break;
     }
     default:
-      err = std::string("ReadF32: unsupported dtype ") + DtypeName(t.dtype) + " for " + t.name;
+      err = std::string("ConvertToF32: unsupported dtype ") + DtypeName(dtype);
       return false;
   }
   return true;

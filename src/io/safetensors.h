@@ -66,6 +66,16 @@ class SafetensorsFile {
   // Raw bytes exactly as stored (no conversion). Used by the packer.
   bool ReadRaw(const StTensor& t, std::vector<uint8_t>& out, std::string& err) const;
 
+  // A byte range inside a tensor, without reading the whole thing. Needed to
+  // slice a stacked expert tensor ([512, X, Y] = five hundred 2-D matrices)
+  // without ever holding the full 1.7 GB in memory.
+  bool ReadRawRange(const StTensor& t, uint64_t byte_offset, uint64_t byte_count,
+                    std::vector<uint8_t>& out, std::string& err) const;
+
+  // Convert a raw buffer to f32 according to `dtype`.
+  bool ConvertToF32(StDtype dtype, const uint8_t* raw, size_t raw_bytes, std::vector<float>& out,
+                    std::string& err) const;
+
   uint64_t HeaderBytes() const { return header_bytes_; }
   uint64_t DataStart() const { return data_start_; }
   uint64_t FileSize() const { return file_size_; }

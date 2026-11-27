@@ -493,3 +493,50 @@ The table needs a row-indexed store (16 independent lookups per token, each 320 
 tensor stream. `PleIndexer::RowToShard` gives the `(shard, offset)` mapping the packer and
 the runtime both use.
 
+---
+
+## `.n22` packer for real shards (`Observed` 2026-11-27)
+
+`n22_pack_real` turns a real safetensors shard into a `.n22` store. It is deliberately
+built as a *verifier* as much as a writer: it reloads what it wrote, checks every
+structural invariant, compares dequantised records against the source weights, and writes
+the file twice to prove determinism.
+
+Two things differ from the M2 fixtures. Tensor names carry the full model path, so they
+are rewritten to the layer-relative form the runtime looks up. And routed experts arrive
+as one stacked 3-D tensor per projection (`[512, 2560, 640]`), so each expert becomes its
+own record — read by **byte range**, meaning a 1.7 GB tensor is never resident.
+
+Precision comes from `quant_policy` in `MODEL_SPEC.json`, never from source (Invariant I1
+caught exactly that mistake the first time I wrote the header). Roles are
+dense / expert / router-gate / norm; `--expert-quant cold` re-packs experts at Q3 without
+a code change. Tensors whose width is not a multiple of 32 (depthwise conv kernels) are
+kept exact and flagged, rather than quantised into a shape that does not exist.
+
+```powershell
+# one layer, dense + attention
+.\build\n22_pack_real.exe "D:\taylormade_m4\raw\model-00001-of-00131.safetensors" `
+    "specs\qwen38_flash_next.model_spec.json" "model.language_model.layers.0." `
+    "D:\taylormade_m4\store\layer0_gdn.n22" --json "reports\m4_6_pack_layer0.json"
+
+# layer 3, including all 512 expert slices
+.\build\n22_pack_real.exe "D:\taylormade_m4\raw\model-00082-of-00131.safetensors" `
+    "specs\qwen38_flash_next.model_spec.json" "model.language_model.layers.3." `
+    "D:\taylormade_m4\store\layer3_qsa_all.n22" --json "reports\m4_8_pack_layer3_full.json"
+```
+
+| Run | Records | Source | Packed | Q8/Q4 rel_L2 | Structural | Determinism |
+|---|---:|---:|---:|---|---|---|
+| Layer 0 GDN (shard 1) | 13 | 129.1 MB | 68.8 MB | `6.1e-3` / — | 9/9 | byte-identical |
+| Layer 3 QSA + 512 experts (shard 82) | 530 | 1806.3 MB | 544.1 MB | `6.2e-3` / **`8.8e-2`** | 9/9 | byte-identical |
+
+F32 records (norms, router gate, `A_log`, `dt_bias`) are **bit-exact**; the full shard-82
+pack runs in 29 s.
+
+**Read the Q4 number honestly.** Expert `rel_L2 ≈ 8.8e-2` (worst `9.6e-2`) with cosine
+`0.996` sits at the edge of a 4-bit band, and the earlier preflight gate was
+`rel_L2 < 0.10`. That is not a comfortable margin, and it is the strongest argument yet for
+either Q8 experts or a better 4-bit quantiser before the full 24,576-expert store is built.
+The router gate is F32, so routing itself is unaffected — this is value fidelity, not
+routing.
+

@@ -253,3 +253,14 @@ add_executable(n22_ple_layer_test
   src/core/ple_layer.cpp)
 tm_dx12_target(n22_ple_layer_test)
 target_link_libraries(n22_ple_layer_test PRIVATE bcrypt)
+
+# M4 - real safetensors -> .n22 packer with structural + numeric validation
+add_executable(n22_pack_real
+  src/tools/pack_real.cpp
+  src/core/model_spec.cpp
+  src/io/safetensors.cpp
+  src/pack/n22_pack.cpp
+  src/pack/pack_roles.cpp
+  src/pack/shard_pack.cpp)
+tm_dx12_target(n22_pack_real)
+target_link_libraries(n22_pack_real PRIVATE bcrypt)
