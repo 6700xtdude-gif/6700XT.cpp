@@ -4,6 +4,12 @@
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#include <string>
+
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 
 namespace tmade {
 
@@ -312,58 +318,164 @@ const uint16_t* N22LoadedFile::ScalesPtr(const N22RecordEntry& e) const {
   return reinterpret_cast<const uint16_t*>(blob.data() + e.file_offset + e.scales_offset);
 }
 
-bool LoadN22File(const std::string& path, N22LoadedFile& out, std::string& err,
-                 uint64_t max_bytes, bool require_complete) {
+// ---------------------------------------------------------------- N22Blob
+namespace {
+
+std::wstring Widen(const std::string& s) {
+  if (s.empty()) return std::wstring();
+  const int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), nullptr, 0);
+  std::wstring w(static_cast<size_t>(n > 0 ? n : 0), L'\0');
+  if (n > 0) MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), w.data(), n);
+  return w;
+}
+
+}  // namespace
+
+N22Blob::~N22Blob() { clear(); }
+
+N22Blob::N22Blob(N22Blob&& o) noexcept { *this = std::move(o); }
+
+N22Blob& N22Blob::operator=(N22Blob&& o) noexcept {
+  if (this == &o) return *this;
+  clear();
+  owned_ = std::move(o.owned_);
+  file_ = o.file_;
+  map_ = o.map_;
+  view_ = o.view_;
+  size_ = o.size_;
+  data_ = view_ ? o.data_ : owned_.data();
+  if (!view_ && owned_.empty()) data_ = nullptr;
+  o.file_ = nullptr;
+  o.map_ = nullptr;
+  o.view_ = nullptr;
+  o.data_ = nullptr;
+  o.size_ = 0;
+  return *this;
+}
+
+void N22Blob::clear() {
+  if (view_) {
+    UnmapViewOfFile(view_);
+    view_ = nullptr;
+  }
+  if (map_) {
+    CloseHandle(static_cast<HANDLE>(map_));
+    map_ = nullptr;
+  }
+  if (file_) {
+    CloseHandle(static_cast<HANDLE>(file_));
+    file_ = nullptr;
+  }
+  std::vector<uint8_t>().swap(owned_);
+  data_ = nullptr;
+  size_ = 0;
+}
+
+bool N22Blob::Read(const std::string& path, std::string& err) {
+  clear();
   std::ifstream ifs(path, std::ios::binary | std::ios::ate);
-  if (!ifs) { err = "Failed to open .n22: " + path; return false; }
-  size_t sz = static_cast<size_t>(ifs.tellg());
-  if (static_cast<uint64_t>(sz) > max_bytes) {
-    out.blob.clear();
-    err = "refusing to load " + std::to_string(sz) + " bytes (limit " +
-          std::to_string(max_bytes) + "); use N22FileReader for large stores";
+  if (!ifs) {
+    err = "Failed to open .n22: " + path;
+    return false;
+  }
+  const std::streamoff n = ifs.tellg();
+  if (n < 0) {
+    err = "Failed to size .n22: " + path;
     return false;
   }
   ifs.seekg(0);
-  out.blob.resize(sz);
-  if (!ifs.read(reinterpret_cast<char*>(out.blob.data()), static_cast<std::streamsize>(sz))) {
+  owned_.resize(static_cast<size_t>(n));
+  if (n > 0 && !ifs.read(reinterpret_cast<char*>(owned_.data()),
+                         static_cast<std::streamsize>(n))) {
     err = "Failed to read .n22: " + path;
     return false;
   }
-  if (sz < sizeof(N22FileHeader)) { err = "Truncated .n22 header"; return false; }
+  data_ = owned_.data();
+  size_ = owned_.size();
+  return true;
+}
+
+bool N22Blob::Map(const std::string& path, std::string& err) {
+  clear();
+  const std::wstring wpath = Widen(path);
+  HANDLE h = CreateFileW(wpath.c_str(), GENERIC_READ,
+                         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                         OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (h == INVALID_HANDLE_VALUE) {
+    err = "cannot open for mapping: " + path;
+    return false;
+  }
+  LARGE_INTEGER sz{};
+  if (!GetFileSizeEx(h, &sz) || sz.QuadPart <= 0) {
+    CloseHandle(h);
+    err = "empty or unsizeable file: " + path;
+    return false;
+  }
+  HANDLE m = CreateFileMappingW(h, nullptr, PAGE_READONLY, 0, 0, nullptr);
+  if (!m) {
+    CloseHandle(h);
+    err = "CreateFileMapping failed: " + path;
+    return false;
+  }
+  void* base = MapViewOfFile(m, FILE_MAP_READ, 0, 0, 0);
+  if (!base) {
+    CloseHandle(m);
+    CloseHandle(h);
+    err = "MapViewOfFile failed: " + path;
+    return false;
+  }
+  file_ = h;
+  map_ = m;
+  view_ = base;
+  data_ = static_cast<const uint8_t*>(base);
+  size_ = static_cast<size_t>(sz.QuadPart);
+  return true;
+}
+
+// ---------------------------------------------------------------- shared validation
+namespace {
+
+// Validates header, TOC and record bounds against out.blob. verify_hashes is optional on
+// the mapped path: hashing every record would touch every page and defeat the purpose.
+bool ValidateN22(N22LoadedFile& out, const std::string& path, std::string& err,
+                 bool require_complete, bool verify_hashes) {
+  const size_t sz = out.blob.size();
+  if (sz < sizeof(N22FileHeader)) {
+    err = "Truncated .n22 header";
+    return false;
+  }
   std::memcpy(&out.header, out.blob.data(), sizeof(N22FileHeader));
   if (out.header.magic != kN22Magic || out.header.version != kN22Version) {
     err = "Invalid .n22 magic/version";
     return false;
   }
   if (require_complete && (out.header.reserved0 & kN22FlagComplete) == 0u) {
-    out.blob.clear();
     err = "refusing to load partial .n22 (kN22FlagComplete not set): " + path;
     return false;
   }
-  // The TOC must lie inside the file and describe exactly as many records as the
-  // header claims. Both checks run before the resize, so a corrupt record count
-  // cannot drive a huge allocation, and a TOC pointing past the end cannot be
-  // memcpy'd from outside the blob.
+  // The TOC must lie inside the file and describe exactly as many records as the header
+  // claims. Both checks run before the resize, so a corrupt record count cannot drive a
+  // huge allocation, and a TOC pointing past the end cannot be read from outside the file.
   {
     const uint64_t entry_sz = sizeof(N22RecordEntry);
     const uint64_t toc_off = out.header.toc_offset;
     const uint64_t toc_len = out.header.toc_bytes;
     if (toc_off < sizeof(N22FileHeader) || toc_off > sz || toc_len > sz - toc_off) {
-      out.blob.clear();
       err = "TOC outside the file: offset " + std::to_string(toc_off) + " + " +
             std::to_string(toc_len) + " bytes, file is " + std::to_string(sz);
       return false;
     }
     if (static_cast<uint64_t>(out.header.num_records) * entry_sz != toc_len) {
-      out.blob.clear();
       err = "TOC size " + std::to_string(toc_len) + " does not match " +
             std::to_string(out.header.num_records) + " records of " + std::to_string(entry_sz);
       return false;
     }
   }
   out.entries.resize(out.header.num_records);
-  std::memcpy(out.entries.data(), out.blob.data() + out.header.toc_offset,
-              static_cast<size_t>(out.header.toc_bytes));
+  if (out.header.toc_bytes > 0) {
+    std::memcpy(out.entries.data(), out.blob.data() + out.header.toc_offset,
+                static_cast<size_t>(out.header.toc_bytes));
+  }
   out.index_by_name.clear();
   for (size_t i = 0; i < out.entries.size(); ++i) {
     const auto& e = out.entries[i];
@@ -373,9 +485,52 @@ bool LoadN22File(const std::string& path, N22LoadedFile& out, std::string& err,
       err = "Record out of bounds";
       return false;
     }
-    uint64_t h = Fnv1a64(out.blob.data() + e.file_offset, static_cast<size_t>(e.record_bytes));
-    if (h != e.fnv1a_64) { err = std::string("Hash mismatch on ") + e.name; return false; }
+    if (verify_hashes) {
+      const uint64_t h = Fnv1a64(out.blob.data() + e.file_offset,
+                                 static_cast<size_t>(e.record_bytes));
+      if (h != e.fnv1a_64) {
+        err = std::string("Hash mismatch on ") + e.name;
+        return false;
+      }
+    }
     out.index_by_name.emplace(std::string(e.name), i);
+  }
+  return true;
+}
+
+}  // namespace
+
+bool LoadN22File(const std::string& path, N22LoadedFile& out, std::string& err,
+                 uint64_t max_bytes, bool require_complete) {
+  out = N22LoadedFile{};
+  {
+    std::ifstream probe(path, std::ios::binary | std::ios::ate);
+    if (!probe) {
+      err = "Failed to open .n22: " + path;
+      return false;
+    }
+    const std::streamoff n = probe.tellg();
+    if (n > 0 && static_cast<uint64_t>(n) > max_bytes) {
+      err = "refusing to load " + std::to_string(n) + " bytes (limit " +
+            std::to_string(max_bytes) + "); use MapN22File or N22FileReader for large stores";
+      return false;
+    }
+  }
+  if (!out.blob.Read(path, err)) return false;
+  if (!ValidateN22(out, path, err, require_complete, true)) {
+    out.blob.clear();
+    return false;
+  }
+  return true;
+}
+
+bool MapN22File(const std::string& path, N22LoadedFile& out, std::string& err,
+                bool require_complete, bool verify_hashes) {
+  out = N22LoadedFile{};
+  if (!out.blob.Map(path, err)) return false;
+  if (!ValidateN22(out, path, err, require_complete, verify_hashes)) {
+    out.blob.clear();
+    return false;
   }
   return true;
 }

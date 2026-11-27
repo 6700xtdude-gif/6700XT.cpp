@@ -187,7 +187,10 @@ bool LoadPackedLayerFromN22(Dx12Context& dx, const ModelSpec& sp, const std::str
                             const std::vector<uint32_t>& hot_gpu_experts, PackedLayerPackage& out,
                             std::string& err, bool require_complete) {
   out = PackedLayerPackage{};
-  if (!LoadN22File(n22_path, out.n22, err, kN22LoadMaxBytes, require_complete)) {
+  // Mapped, not copied. A heap copy of every layer was ~73 GB of dirty memory at Q4 that
+  // the OS could not reclaim without paging; a read-only map costs address space only and
+  // its clean pages are dropped for free, so only the working set stays resident.
+  if (!MapN22File(n22_path, out.n22, err, require_complete)) {
     return false;
   }
   if (!sp.spec_sha256.empty() &&

@@ -56,11 +56,47 @@ bool WriteN22File(const std::string& path, const std::string& spec_sha256,
                   const std::vector<QuantizedTensor>& tensors, std::string& err,
                   uint32_t flags = 0u);
 
+// Bytes of an .n22 file, either read into a heap buffer or mapped read-only.
+//
+// Mapping matters for the full model: all 48 layer stores together are ~73 GB at Q4 and
+// ~57 GB at Q3, against ~51 GB of usable RAM. A mapped weight file costs no private
+// commit and its clean pages are evictable without touching the pagefile, so the OS keeps
+// only the working set resident. A heap-loaded blob is dirty memory and cannot be
+// reclaimed for free -- which is why holding every layer resident needed more RAM than
+// the machine has.
+class N22Blob {
+ public:
+  N22Blob() = default;
+  ~N22Blob();
+  N22Blob(const N22Blob&) = delete;
+  N22Blob& operator=(const N22Blob&) = delete;
+  N22Blob(N22Blob&&) noexcept;
+  N22Blob& operator=(N22Blob&&) noexcept;
+
+  bool Read(const std::string& path, std::string& err);              // heap copy
+  bool Map(const std::string& path, std::string& err);               // read-only view
+  void clear();
+
+  const uint8_t* data() const { return data_; }
+  const uint8_t* begin() const { return data_; }
+  size_t size() const { return size_; }
+  bool empty() const { return size_ == 0; }
+  bool mapped() const { return view_ != nullptr; }
+
+ private:
+  std::vector<uint8_t> owned_;
+  const uint8_t* data_ = nullptr;
+  size_t size_ = 0;
+  void* file_ = nullptr;
+  void* map_ = nullptr;
+  void* view_ = nullptr;
+};
+
 struct N22LoadedFile {
   N22FileHeader header{};
   std::vector<N22RecordEntry> entries;
   std::unordered_map<std::string, size_t> index_by_name;
-  std::vector<uint8_t> blob;
+  N22Blob blob;
 
   const N22RecordEntry* Find(const std::string& name) const;
   const uint8_t* WeightsPtr(const N22RecordEntry& e) const;
@@ -69,5 +105,11 @@ struct N22LoadedFile {
 
 bool LoadN22File(const std::string& path, N22LoadedFile& out, std::string& err,
                  uint64_t max_bytes = kN22LoadMaxBytes, bool require_complete = false);
+
+// Same validation, but the payload is mapped instead of copied, so address space is
+// consumed without private commit. Hash verification is off by default here: it would
+// touch every page and defeat the point of mapping.
+bool MapN22File(const std::string& path, N22LoadedFile& out, std::string& err,
+                bool require_complete = false, bool verify_hashes = false);
 
 }  // namespace tmade

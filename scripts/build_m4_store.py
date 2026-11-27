@@ -135,7 +135,11 @@ def simulate_dag(tasks: list[dict], shard_consumers: dict[str, set[str]]) -> dic
 
 
 def fetch_lfs_oids() -> dict[str, str]:
-    req = urllib.request.Request(TREE_URL, headers={"User-Agent": "taylormade-m4"})
+    headers = {"User-Agent": "taylormade-m4"}
+    token = os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN")
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(TREE_URL, headers=headers)
     with urllib.request.urlopen(req, timeout=60) as resp:
         items = json.loads(resp.read().decode("utf-8"))
     oids = {}
@@ -172,7 +176,14 @@ def ensure_shard(shard: str, raw_dir: Path, expected_sha256: str | None) -> Path
     tmp = raw_dir / (shard + ".part")
     url = f"{BASE_URL}/{shard}"
     print(f"[orch] downloading {shard} ...")
-    cmd = ["curl.exe", "-fL", "--retry", "3", "-C", "-", "-o", str(tmp), url]
+    cmd = ["curl.exe", "-fL", "--retry", "3", "-C", "-", "--user-agent", "taylormade-m4"]
+    # The token was already in the environment and simply never sent. Anonymous requests
+    # get a public CDN grant, so this is not required for access, but authenticated
+    # requests measured faster and are not subject to anonymous rate limits.
+    token = os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN")
+    if token:
+        cmd += ["-H", f"Authorization: Bearer {token}"]
+    cmd += ["-o", str(tmp), url]
     subprocess.run(cmd, check=True)
     if expected_sha256:
         got = sha256_file(tmp)
