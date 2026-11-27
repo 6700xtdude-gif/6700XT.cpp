@@ -1,4 +1,5 @@
 build/
+packages/
 *.obj
 *.pdb
 *.ilk

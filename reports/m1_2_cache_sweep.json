@@ -1,0 +1,24 @@
+{
+  "tool": "Taylormade n22_m12_cache",
+  "timestamp_local": "2026-11-26T23:02:05",
+  "gpu": "AMD Radeon RX 6700 XT (0x1002:0x73DF)",
+  "timestamp_hz": 100000000,
+  "points": [
+    {"size_mib": 4, "passes": 512, "best_gbps": 1054.34, "median_gbps": 861.12, "best_gibps": 981.93, "single_pass_ms": 0.0040},
+    {"size_mib": 8, "passes": 512, "best_gbps": 1223.30, "median_gbps": 1221.38, "best_gibps": 1139.29, "single_pass_ms": 0.0069},
+    {"size_mib": 16, "passes": 512, "best_gbps": 1334.82, "median_gbps": 1333.69, "best_gibps": 1243.15, "single_pass_ms": 0.0126},
+    {"size_mib": 32, "passes": 256, "best_gbps": 1401.83, "median_gbps": 1401.62, "best_gibps": 1305.56, "single_pass_ms": 0.0239},
+    {"size_mib": 48, "passes": 170, "best_gbps": 1423.60, "median_gbps": 1420.71, "best_gibps": 1325.83, "single_pass_ms": 0.0354},
+    {"size_mib": 64, "passes": 128, "best_gbps": 1425.77, "median_gbps": 1421.37, "best_gibps": 1327.85, "single_pass_ms": 0.0471},
+    {"size_mib": 80, "passes": 102, "best_gbps": 983.41, "median_gbps": 971.23, "best_gibps": 915.87, "single_pass_ms": 0.0853},
+    {"size_mib": 88, "passes": 93, "best_gbps": 1157.97, "median_gbps": 1117.05, "best_gibps": 1078.44, "single_pass_ms": 0.0797},
+    {"size_mib": 96, "passes": 85, "best_gbps": 736.11, "median_gbps": 733.62, "best_gibps": 685.56, "single_pass_ms": 0.1367},
+    {"size_mib": 104, "passes": 78, "best_gbps": 486.25, "median_gbps": 485.60, "best_gibps": 452.86, "single_pass_ms": 0.2243},
+    {"size_mib": 112, "passes": 73, "best_gbps": 404.74, "median_gbps": 404.28, "best_gibps": 376.94, "single_pass_ms": 0.2902},
+    {"size_mib": 128, "passes": 64, "best_gbps": 386.31, "median_gbps": 386.16, "best_gibps": 359.78, "single_pass_ms": 0.3474},
+    {"size_mib": 160, "passes": 51, "best_gbps": 377.13, "median_gbps": 377.11, "best_gibps": 351.23, "single_pass_ms": 0.4449},
+    {"size_mib": 192, "passes": 42, "best_gbps": 377.44, "median_gbps": 377.31, "best_gibps": 351.52, "single_pass_ms": 0.5334},
+    {"size_mib": 256, "passes": 32, "best_gbps": 377.57, "median_gbps": 377.46, "best_gibps": 351.64, "single_pass_ms": 0.7110},
+    {"size_mib": 512, "passes": 16, "best_gbps": 377.90, "median_gbps": 377.82, "best_gibps": 351.95, "single_pass_ms": 1.4207}
+  ]
+}

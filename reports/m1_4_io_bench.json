@@ -1,0 +1,17 @@
+{
+  "tool": "Taylormade n22_m14_io",
+  "timestamp_local": "2026-11-26T23:03:18",
+  "expert_record_bytes": 2764800,
+  "slots_per_drive": 400,
+  "dstorage_gdeflate_support_mask": 25,
+  "rebar_direct_readfile_probe": "Direct ReadFile into ReBAR ptr: ok=1 winerr=0",
+  "arms": [
+    {"name": "DirectStorage_C_SingleDrive", "requests": 160, "total_mb_dec": 442.37, "elapsed_ms": 150.41, "gbps_dec": 2.94, "gibps_bin": 2.74, "mean_req_ms": 0.940, "verified": true, "note": "DirectStorage 1.3.0 BypassIO -> DEFAULT VRAM"},
+    {"name": "DirectStorage_D_SingleDrive", "requests": 160, "total_mb_dec": 442.37, "elapsed_ms": 190.28, "gbps_dec": 2.32, "gibps_bin": 2.17, "mean_req_ms": 1.189, "verified": true, "note": "DirectStorage 1.3.0 BypassIO -> DEFAULT VRAM"},
+    {"name": "DirectStorage_CD_DualStriped", "requests": 320, "total_mb_dec": 884.74, "elapsed_ms": 190.13, "gbps_dec": 4.65, "gibps_bin": 4.33, "mean_req_ms": 0.594, "verified": true, "note": "DirectStorage 1.3.0 BypassIO -> DEFAULT VRAM"},
+    {"name": "Win32CopyQ_C_SingleDrive_4T", "requests": 160, "total_mb_dec": 442.37, "elapsed_ms": 151.27, "gbps_dec": 2.92, "gibps_bin": 2.72, "mean_req_ms": 0.945, "verified": true, "note": "Win32 FILE_FLAG_NO_BUFFERING + DX12 CopyQueue"},
+    {"name": "Win32CopyQ_D_SingleDrive_4T", "requests": 160, "total_mb_dec": 442.37, "elapsed_ms": 193.12, "gbps_dec": 2.29, "gibps_bin": 2.13, "mean_req_ms": 1.207, "verified": true, "note": "Win32 FILE_FLAG_NO_BUFFERING + DX12 CopyQueue"},
+    {"name": "Win32CopyQ_CD_DualStriped_8T", "requests": 320, "total_mb_dec": 884.74, "elapsed_ms": 191.84, "gbps_dec": 4.61, "gibps_bin": 4.30, "mean_req_ms": 0.600, "verified": true, "note": "Win32 FILE_FLAG_NO_BUFFERING + DX12 CopyQueue"},
+    {"name": "Win32ReBAR_CD_DualStriped_8T", "requests": 320, "total_mb_dec": 884.74, "elapsed_ms": 192.56, "gbps_dec": 4.59, "gibps_bin": 4.28, "mean_req_ms": 0.602, "verified": true, "note": "Direct ReadFile into ReBAR ptr: ok=1 winerr=0"}
+  ]
+}

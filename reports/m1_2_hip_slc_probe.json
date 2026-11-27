@@ -1,0 +1,50 @@
+{
+  "tool": "Taylormade m1_2_hip_slc_probe",
+  "timestamp_local": "2026-11-26T23:02:07",
+  "isa": "amdgcn-amd-amdhsa--gfx1031",
+  "kv_buffer_mib": 48,
+  "weight_stream_mib": 512,
+  "trials_per_case": 15,
+  "results": [
+    {
+      "case": "control_hot_mall_no_weights",
+      "weight_kernel": null,
+      "kv_48mib_pass1_median_gbps": 1438.05,
+      "kv_48mib_pass1_max_gbps": 10485.76,
+      "kv_48mib_pass1_ms": 0.035,
+      "weight_512mib_stream_median_gbps": 0.0
+    },
+    {
+      "case": "weights_512mib_temporal",
+      "weight_kernel": "stream_temporal",
+      "kv_48mib_pass1_median_gbps": 398.51,
+      "kv_48mib_pass1_max_gbps": 444.23,
+      "kv_48mib_pass1_ms": 0.1263,
+      "weight_512mib_stream_median_gbps": 380.89
+    },
+    {
+      "case": "weights_512mib_builtin_nontemporal",
+      "weight_kernel": "stream_nontemporal",
+      "kv_48mib_pass1_median_gbps": 395.38,
+      "kv_48mib_pass1_max_gbps": 452.22,
+      "kv_48mib_pass1_ms": 0.1273,
+      "weight_512mib_stream_median_gbps": 380.33
+    },
+    {
+      "case": "weights_512mib_asm_slc",
+      "weight_kernel": "stream_asm_slc",
+      "kv_48mib_pass1_median_gbps": 396.94,
+      "kv_48mib_pass1_max_gbps": 415.96,
+      "kv_48mib_pass1_ms": 0.1268,
+      "weight_512mib_stream_median_gbps": 380.73
+    },
+    {
+      "case": "weights_512mib_asm_glc_slc_dlc",
+      "weight_kernel": "stream_asm_glc_slc_dlc",
+      "kv_48mib_pass1_median_gbps": 395.69,
+      "kv_48mib_pass1_max_gbps": 402.98,
+      "kv_48mib_pass1_ms": 0.1272,
+      "weight_512mib_stream_median_gbps": 380.79
+    }
+  ]
+}
