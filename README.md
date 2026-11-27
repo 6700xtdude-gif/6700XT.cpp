@@ -186,7 +186,36 @@ run on the AVX2 plane. Same 48-layer chain, same masks, all runs bit-identical t
   covers the routed distribution.
 
 
+### M3.6 — Routing concentration & temporal locality (`Observed` 2026-11-27, proxy inputs)
+
+```powershell
+.\build\n22_m36_routing.exe reports\m3_6_routing.json
+```
+
+Full 48-layer chain over 32 synthetic tokens, recording every router top-k. **Proxy caveat:** activations
+come from the deterministic synthetic sequence, not real text, and the fixtures only hold the 66 (GDN) /
+41 (QSA) experts real calibration traffic touched.
+
+| Metric | GDN | QSA |
+| :--- | ---: | ---: |
+| Distinct experts hit (of present) | 39 / 66 | 22 / 41 |
+| Coverage of slots, top 8 % resident | 29.3 % | 10.0 % |
+| Coverage of slots, top 16 % resident | 54.6 % | 30.0 % |
+| Coverage of slots, top 32 % resident | 83.3 % | 68.2 % |
+
+- **Temporal locality is very high:** consecutive-token top-10 overlap is **9.11 / 10** across all
+  layers. Whatever gets resident stays useful for the next token, which validates an LRU-style hot set
+  (`observed` on this input distribution).
+- **Concentration is only moderate:** the top 16 % of experts covers ~55 % (GDN) / ~30 % (QSA) of slots.
+  So a Tier 1B sized at ~8 % of the table (`~2000 / 24576`) would realistically absorb only ~10–30 % of
+  expert slots, leaving the split plane load-bearing for the rest (`inferred`).
+- **Design consequence:** keep the split plane, keep the interleave that makes it affordable, and rank
+  residency by observed frequency rather than by expert id. Do not expect VRAM alone to remove the
+  DDR4 path.
+
 ### Fixed on the way: AVX2 worker-pool hang (`Observed`)
+
+
 
 `CpuAvx2Worker` could **re-run a batch** (the spin-then-wait path fell through with a stale
 generation) and then deadlock its own phase-1 barrier: 10 threads spinning, main blocked in

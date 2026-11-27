@@ -1,0 +1,10 @@
+{
+  "tool": "Taylormade n22_m36_routing",
+  "timestamp_local": "2026-11-27T13:44:18",
+  "spec_sha256": "b902f63f9c600bd809652f73b71a61e3c90dfcfaea2d2d5011296c91e53f51cd",
+  "i5_preflight": {"host_uptime_min": 2878.02, "vram_dedicated_mib": 476.23, "vram_under_10800_mib": true},
+  "config": {"tokens": 32, "layers": 48, "top_k": 10, "gdn_present": 66, "qsa_present": 41, "activations": "synthetic sin sequence (proxy, not real text)"},
+  "gdn": {"distinct_hit": 39, "slots": 11520, "coverage_top8_pct": 29.2795, "coverage_top16_pct": 54.6354, "coverage_top32_pct": 83.2726},
+  "qsa": {"distinct_hit": 22, "slots": 3840, "coverage_top8_pct": 10, "coverage_top16_pct": 29.974, "coverage_top32_pct": 68.1771},
+  "temporal_locality": {"overlap_of_k": 9.11156, "k": 10}
+}
