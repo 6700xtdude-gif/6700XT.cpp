@@ -137,7 +137,7 @@ There is also a decisive test already on disk. Shard 1 holds **all of layer 0's 
 
 ---
 
-## 7. Decision needed (`6700XT`)
+## 7. Decision needed (`6700XT`) — **A CHOSEN, steps 1–2 done (see §8)**
 
 The expert-capacity arithmetic is the fork. Everything downstream depends on it.
 
@@ -147,5 +147,30 @@ The expert-capacity arithmetic is the fork. Everything downstream depends on it.
 - [ ] **D — Mixed usage-ranked Q4 hot / Q3 tail.** Best bandwidth per byte of quality, most complex, needs real routing data first.
 
 My read: **A, then D.** A costs no bandwidth and gives the real-weight ground truth that makes any quant decision evidence-based rather than a guess. D is the right end state, but it needs real routing frequencies — which the layer-0 verification run can start producing.
+
+---
+
+## 8. Progress after this preflight (appended 2026-11-27)
+
+`6700XT` chose **A**. Steps 1–2 of §6 are done; the pack is still not started.
+
+| Item | Result | Label |
+|---|---|---|
+| `src/io/safetensors.{h,cpp}` — header parse, dtype/shape/offset validation, on-demand slice reads, BF16/F16/F32/F64 → f32, `ReadRaw` for the packer | builds clean | observed |
+| Layer 0 GDN + hyper-connection vs M2 TMFX oracle, from official shard 1 | **13/13 exact, 129,126,848 B, worst `\|diff\| 0.000e+00`** | observed |
+| Layer 3 QSA + indexer + hyper-connection vs M2 TMFX oracle, from official shard 82 | **18/18 exact, 128,559,616 B, worst `\|diff\| 0.000e+00`** | observed |
+| Negative controls (random bytes, truncated header) | **2/2 rejected** | observed |
+| Coverage invariant (every non-stacked layer tensor in the shard must be compared) | **0 uncovered on both layers** | observed |
+| M2 regression gate after the new build target | **ALL M2 GATES PASS**, 48.8 s | observed |
+| Shard 82 download + hash | `1,935,433,136 B`, `0fe8d836…e7a9`, matches LFS oid | observed |
+
+Evidence: `reports/m4_3_reader_l0_gdn.json`, `reports/m4_3_reader_l3_qsa.json`, `reports/m2_layer_verify.json`.
+Commit `2aba199`.
+
+**Still open:** PLE (§5 gap 1) is the next blocking item, then the packer, then the quant decision with
+real routing data. The `D2` arithmetic in §4 is unchanged by any of this — it is a capacity fact, not a
+code defect.
+
+`approved_by:` __________  `approved_at:` __________  `approval_note:` ______________________
 
 `approved_by:` __________  `approved_at:` __________  `approval_note:` ______________________
