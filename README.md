@@ -100,6 +100,33 @@ merely slower — it drags the GPU down with it:
   the gap. That is token-level batching / MTP, not kernel tuning.
 
 
+### M3.3 — Two-token interleave (`Observed` 2026-11-27)
+
+```powershell
+.\build\n22_m33_interleave.exe reports\m3_3_interleave.json
+```
+
+Pipelines two independent streams so one stream's dense pass covers the other's AVX2 expert wait:
+
+```
+A dense(L)  -> A experts(L)  -> B dense(L) [overlaps A experts]
+            -> A wait+combine -> B experts(L) -> (next layer: A dense overlaps B experts)
+```
+
+| Config | ms/token | tok/s | vs solo |
+| :--- | ---: | ---: | ---: |
+| Solo S2 (split-plane) | `177.6` | `5.63` | 1.00× |
+| Two-token interleave | **`65.4`** | **`15.29`** aggregate | **2.72×** |
+
+- **Correctness:** both streams are **bit-identical** to their solo runs (`I7`), so the interleave
+  changes scheduling only, not arithmetic.
+- **The idle-gap thesis holds:** keeping the GPU fed recovers almost the entire `4.36×` clock-ramp
+  loss *without* moving a single expert out of DDR4.
+- **Read this number correctly:** `15.29 tok/s` is **aggregate throughput across two sequences**, i.e.
+  each stream advances at `7.64 tok/s`. It does **not** make a single conversation faster, so it is not
+  a `D2` pass. The same mechanism applied to one sequence is speculative/MTP verification — draft `k`
+  tokens, verify them in the pass that would otherwise be idle. That is the M4 lever.
+
 ### Fixed on the way: AVX2 worker-pool hang (`Observed`)
 
 `CpuAvx2Worker` could **re-run a batch** (the spin-then-wait path fell through with a stale
