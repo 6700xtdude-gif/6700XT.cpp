@@ -723,6 +723,49 @@ row returns a plausible 320-byte embedding and says nothing.
 
 Not yet run at scale: the store format is verified, the 102 GB build is not.
 
+### The PLE table on real bytes (`Observed` 2026-11-27)
+
+Format tests prove a file round-trips. They say nothing about whether the checkpoint's
+128 tensors land in the right rows, so `n22_pack_ple` builds a **prefix slice** from real
+shards and an independent reader checks every byte of it.
+
+Six tensors (rows 0–15,000,071, 4.80 GB) built from file shards 5 and 6 in **4.9 s**:
+
+| | |
+|---|---|
+| Rows | 15,000,072 × 160 dims |
+| Tensors | 6 of 128, shards 5 and 6 |
+| Sampled by the packer | 44 rows (both ends of each tensor + 32 interior), **0 mismatched** |
+| Hashed by `scripts/verify_ple_slice.py` | **6/6 tensors byte-identical** to the checkpoint, full 4.8 GB |
+| Past-end read | rejected |
+
+The hashing pass is the one that counts: it re-reads each tensor from its safetensors and
+compares the whole range against the matching store range, so a systematic offset or a
+misordered concat cannot agree with itself.
+
+**Two bugs the slice found that no synthetic test could.**
+
+`std::fseek` takes a 32-bit `long`. Every store read past 2 GB failed with "seek failed",
+which would have killed the 102 GB build *after* it spent an hour writing. Now on
+`_fseeki64`, and `n22_ple_store_test --large` writes a 2.56 GB store and reads rows
+straddling the boundary (15/15, 1.7 s).
+
+The shard filename was being rebuilt from the highest shard the table touches (37) instead
+of taken from the map (131), so the driver looked for `model-00005-of-00037.safetensors`.
+It now takes the name verbatim.
+
+Also enforced rather than assumed: as the driver appends shard by shard, each tensor must
+be the next index in sequence. Since tensor index does *not* follow file shard in general,
+an ordering break now aborts with nothing written instead of producing a store whose rows
+are internally consistent and wrong.
+
+`--expect-rows N` guards the remaining silent failure: a table missing a tensor but still
+contiguous would address every row correctly and return the wrong embedding for all of
+them. The full build passes `--expect-rows 320001536`.
+
+7/7 map guards exercised by `scripts/ple_map_guard_test.py` — gap, width mismatch, F16,
+non-prefix slice, out-of-range slice, wrong row count, and the clean path.
+
 **Read the Q4 number honestly.** Expert `rel_L2 ≈ 8.8e-2` (worst `9.6e-2`) with cosine
 `0.996` sits at the edge of a 4-bit band, and the earlier preflight gate was
 `rel_L2 < 0.10`. That is not a comfortable margin, and it is the strongest argument yet for

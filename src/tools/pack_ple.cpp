@@ -49,6 +49,7 @@ struct PleTensor {
   uint64_t rows = 0;
   uint32_t dim = 0;
   std::string dtype;
+  std::string shard_file;  // authoritative name from the map: model-00005-of-00131...
   std::string name;
 };
 
@@ -131,10 +132,34 @@ bool ScanPleMap(const std::string& map_path, std::vector<PleTensor>& out, uint32
     t.file_shard = static_cast<uint32_t>(std::stoul(text.substr(z0, z - z0)));
     total_shards = std::max(total_shards, t.file_shard);
 
+    // Take the whole filename from the map rather than rebuilding it. The shard count
+    // (131) is not the same as the highest shard this table touches (37), and deriving
+    // one from the other silently looks for model-00005-of-00037.safetensors.
+    const size_t f0 = sh + 10;  // past `"shard": "`
+    const size_t f1 = text.find('"', f0);
+    if (f1 == std::string::npos || f1 <= f0 || f1 - f0 > 96) {
+      err = "malformed shard filename near tensor index " + std::to_string(t.index);
+      return false;
+    }
+    t.shard_file = text.substr(f0, f1 - f0);
+
     const size_t dt0 = dt + 10;  // past `"dtype": "`
     const size_t dt1 = text.find('"', dt0);
     t.dtype = text.substr(dt0, dt1 - dt0);
-    t.name = text.substr(text.rfind('"', pos) + 1, p + 8 - text.rfind('"', pos) - 1);
+
+    // The key runs between its own quotes. Parsing it as a quoted string avoids
+    // off-by-one arithmetic against the `.weight` suffix.
+    const size_t key_open = text.rfind('"', pos);
+    const size_t key_close = text.find('"', key_open + 1);
+    if (key_open == std::string::npos || key_close == std::string::npos || key_close <= key_open) {
+      err = "malformed tensor name near index " + std::to_string(t.index);
+      return false;
+    }
+    t.name = text.substr(key_open + 1, key_close - key_open - 1);
+    if (t.name.size() < 8 || t.name.compare(t.name.size() - 7, 7, ".weight") != 0) {
+      err = "tensor name does not end in .weight: " + t.name;
+      return false;
+    }
 
     out.push_back(t);
     pos = p + 8;
@@ -256,24 +281,28 @@ int wmain(int argc, wchar_t** argv) {
     return 1;
   }
 
-  // Which file shards this slice needs, ascending, and how many bytes it represents.
-  std::vector<uint32_t> shards;
+  // Which file shards this slice needs, ascending by shard number, with the exact
+  // filename each one has on disk.
+  std::vector<std::pair<uint32_t, std::string>> shards;
   for (const auto& t : slice) {
-    if (std::find(shards.begin(), shards.end(), t.file_shard) == shards.end())
-      shards.push_back(t.file_shard);
+    bool seen = false;
+    for (const auto& s : shards)
+      if (s.first == t.file_shard) seen = true;
+    if (!seen) shards.emplace_back(t.file_shard, t.shard_file);
   }
-  std::sort(shards.begin(), shards.end());
+  std::sort(shards.begin(), shards.end(),
+            [](const auto& a, const auto& b) { return a.first < b.first; });
 
   std::printf("[ple] %zu of %zu tensors, %llu rows x %u dims (%.2f GB payload)\n", slice.size(),
               all.size(), static_cast<unsigned long long>(total_rows), dim,
               static_cast<double>(total_rows * dim * 2) / 1e9);
   std::printf("[ple] needs %zu file shard(s):", shards.size());
-  for (uint32_t s : shards) std::printf(" %05u", s);
+  for (const auto& s : shards) std::printf(" %05u", s.first);
   std::printf("\n");
 
   std::vector<uint32_t> missing;
-  for (uint32_t s : shards) {
-    if (!fs::exists(fs::path(shards_dir) / ShardFileName(s, total_shards))) missing.push_back(s);
+  for (const auto& s : shards) {
+    if (!fs::exists(fs::path(shards_dir) / s.second)) missing.push_back(s.first);
   }
   if (!missing.empty()) {
     std::printf("[ple] FAIL: %zu shard(s) absent from %s:", missing.size(), shards_dir.c_str());
@@ -304,9 +333,14 @@ int wmain(int argc, wchar_t** argv) {
   std::vector<float> f32tmp;
   uint64_t appended = 0;
   int failures = 0;
+  // Global row order is tensor order. Appending shard by shard is only correct if
+  // indices ascend with the shards, so enforce that instead of assuming it: the first
+  // tensor appended must be 0, then 1, and so on. A break means the store would be
+  // internally consistent and wrong.
+  uint32_t next_index = 0;
 
-  for (uint32_t shard : shards) {
-    const fs::path p = fs::path(shards_dir) / ShardFileName(shard, total_shards);
+  for (const auto& [shard, shard_file] : shards) {
+    const fs::path p = fs::path(shards_dir) / shard_file;
     SafetensorsFile st;
     if (!st.Open(p.string(), err)) {
       std::printf("[ple] FAIL shard %05u: %s\n", shard, err.c_str());
@@ -317,6 +351,12 @@ int wmain(int argc, wchar_t** argv) {
                 static_cast<double>(st.FileSize()) / 1e9);
     for (const auto& t : slice) {
       if (t.file_shard != shard) continue;
+      if (t.index != next_index) {
+        std::printf("[ple] FAIL: tensor %u cannot follow tensor %u - indices do not ascend "
+                    "with file shards\n", t.index, next_index == 0 ? 0 : next_index - 1);
+        ++failures;
+        continue;
+      }
       const StTensor* src = st.Find(t.name);
       if (!src) {
         std::printf("[ple] FAIL: %s missing from shard %05u\n", t.name.c_str(), shard);
@@ -351,6 +391,7 @@ int wmain(int argc, wchar_t** argv) {
         continue;
       }
       appended += t.rows;
+      next_index = t.index + 1;
       std::printf("[ple]   tensor %3u: %llu rows (file %05u)\n", t.index,
                   static_cast<unsigned long long>(t.rows), shard);
     }
@@ -398,13 +439,13 @@ int wmain(int argc, wchar_t** argv) {
   probes.erase(std::unique(probes.begin(), probes.end()), probes.end());
 
   std::map<uint32_t, SafetensorsFile> open_shards;
-  for (uint32_t s : shards) {
+  for (const auto& s : shards) {
     SafetensorsFile f;
-    if (!f.Open((fs::path(shards_dir) / ShardFileName(s, total_shards)).string(), err)) {
-      std::printf("[ple] FAIL: reopen shard %05u: %s\n", s, err.c_str());
+    if (!f.Open((fs::path(shards_dir) / s.second).string(), err)) {
+      std::printf("[ple] FAIL: reopen shard %05u: %s\n", s.first, err.c_str());
       return 1;
     }
-    open_shards.emplace(s, std::move(f));
+    open_shards.emplace(s.first, std::move(f));
   }
 
   const uint64_t row_bytes = reader.RowBytes();
@@ -459,11 +500,11 @@ int wmain(int argc, wchar_t** argv) {
   std::printf("[ple] %s\n", ok ? "PASS" : "FAIL");
 
   if (ok && delete_shards) {
-    for (uint32_t s : shards) {
+    for (const auto& s : shards) {
       std::error_code ec;
-      const fs::path p = fs::path(shards_dir) / ShardFileName(s, total_shards);
+      const fs::path p = fs::path(shards_dir) / s.second;
       fs::remove(p, ec);
-      std::printf("[ple] %s %05u\n", ec ? "could not delete" : "deleted", s);
+      std::printf("[ple] %s %05u\n", ec ? "could not delete" : "deleted", s.first);
     }
   }
 
@@ -476,7 +517,7 @@ int wmain(int argc, wchar_t** argv) {
       js << "  \"rows\": " << total_rows << ",\n";
       js << "  \"dim\": " << dim << ",\n";
       js << "  \"file_shards\": [";
-      for (size_t i = 0; i < shards.size(); ++i) js << (i ? "," : "") << shards[i];
+      for (size_t i = 0; i < shards.size(); ++i) js << (i ? "," : "") << shards[i].first;
       js << "],\n  \"file_bytes\": " << file_bytes << ",\n";
       js << "  \"rows_sampled\": " << compared << ",\n";
       js << "  \"rows_mismatched\": " << mismatched << ",\n";

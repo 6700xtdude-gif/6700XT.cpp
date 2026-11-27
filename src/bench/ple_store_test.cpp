@@ -9,6 +9,7 @@
 
 #include "pack/ple_store.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -32,16 +33,26 @@ uint16_t RowByteAt(uint64_t row, uint32_t dim) {
   return static_cast<uint16_t>((row * 2654435761ull + dim * 40503ull) & 0xFFFFull);
 }
 
+std::string NarrowStr(const wchar_t* w) {
+  int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, nullptr, 0, nullptr, nullptr);
+  std::string s(static_cast<size_t>(n > 1 ? n - 1 : 0), '\0');
+  if (n > 1) WideCharToMultiByte(CP_UTF8, 0, w, -1, s.data(), n, nullptr, nullptr);
+  return s;
+}
+
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
   setvbuf(stdout, nullptr, _IONBF, 0);
   std::string workdir = "test_data/verify";
-  if (argc > 1) {
-    int n = WideCharToMultiByte(CP_UTF8, 0, argv[1], -1, nullptr, 0, nullptr, nullptr);
-    std::string s(static_cast<size_t>(n > 1 ? n - 1 : 0), '\0');
-    if (n > 1) WideCharToMultiByte(CP_UTF8, 0, argv[1], -1, s.data(), n, nullptr, nullptr);
-    workdir = s;
+  bool large = false;
+  for (int i = 1; i < argc; ++i) {
+    const std::string a = NarrowStr(argv[i]);
+    if (a == "--large") {
+      large = true;
+      continue;
+    }
+    workdir = a;
   }
   fs::create_directories(workdir);
   const std::string path = workdir + "/ple_rows_test.pler";
@@ -137,6 +148,65 @@ int wmain(int argc, wchar_t** argv) {
       }
     }
     ok &= check(g, "16-index gather matches per-row reads (the runtime access pattern)");
+  }
+
+  // ---------------------------------------------------------------- large file
+  // std::fseek takes a 32-bit long, so every read past 2 GB failed until the store
+  // was moved to 64-bit seeks. Nothing else in this test can catch that: the file has
+  // to actually cross the boundary.
+  if (large) {
+    const std::string lpath = workdir + "/ple_rows_large.pler";
+    const uint64_t lrows = 8000000;  // 2.56 GB at 320 bytes/row
+    const uint64_t chunk_rows = 65536;
+
+    PleStoreWriter lw;
+    std::string le;
+    bool lok = lw.Open(lpath, dim, kPleDtypeBf16, le);
+    ok &= check(lok, "large store opens for writing");
+    if (lok) {
+      std::vector<uint16_t> buf(static_cast<size_t>(chunk_rows * dim), 0);
+      for (uint64_t r = 0; r < lrows; r += chunk_rows) {
+        const uint64_t n = std::min<uint64_t>(chunk_rows, lrows - r);
+        for (uint64_t i = 0; i < n; ++i)
+          for (uint32_t d = 0; d < dim; ++d)
+            buf[static_cast<size_t>(i * dim + d)] = RowByteAt(r + i, d);
+        if (!lw.AppendRows(buf.data(), n, le)) {
+          lok = false;
+          break;
+        }
+      }
+      lok = lok && lw.Close(le);
+    }
+    ok &= check(lok, "large store written past 2 GB");
+
+    if (lok) {
+      PleStoreReader lr;
+      std::string le2;
+      const bool lopen = lr.Open(lpath, le2);
+      ok &= check(lopen, "large store reopens (64-bit size probe)");
+      if (lopen) {
+        // 2^31 / 320 = 6710886.4, so this straddles the 32-bit seek limit.
+        const uint64_t probes[] = {0, 6710885, 6710886, 6710887, lrows - 1};
+        bool pok = true;
+        std::vector<uint16_t> row(static_cast<size_t>(dim), 0);
+        for (uint64_t p : probes) {
+          if (!lr.ReadRow(p, row.data(), le2)) {
+            pok = false;
+            break;
+          }
+          for (uint32_t d = 0; d < dim; ++d) {
+            if (row[d] != RowByteAt(p, d)) {
+              pok = false;
+              break;
+            }
+          }
+          if (!pok) break;
+        }
+        ok &= check(pok, "rows either side of the 2 GB boundary are exact");
+      }
+    }
+    std::error_code lec;
+    fs::remove(lpath, lec);
   }
 
   // ---------------------------------------------------------------- negatives

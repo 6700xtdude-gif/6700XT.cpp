@@ -111,9 +111,18 @@ bool PleStoreReader::Open(const std::string& path, std::string& err) {
     err = "cannot open " + path;
     return false;
   }
-  std::fseek(f, 0, SEEK_END);
-  file_size_ = static_cast<uint64_t>(std::ftell(f));
-  std::fseek(f, 0, SEEK_SET);
+  // 64-bit seek: a 102 GB table is far past the 2 GB a 32-bit long can address.
+  if (_fseeki64(f, 0, SEEK_END) != 0) {
+    std::fclose(f);
+    err = "seek to end failed (file too large for the current path?)";
+    return false;
+  }
+  file_size_ = static_cast<uint64_t>(_ftelli64(f));
+  if (_fseeki64(f, 0, SEEK_SET) != 0) {
+    std::fclose(f);
+    err = "seek to start failed";
+    return false;
+  }
   const bool read_ok = std::fread(&header_, 1, sizeof(header_), f) == sizeof(header_);
   std::fclose(f);
   if (!read_ok) { err = "truncated header"; return false; }
@@ -141,7 +150,7 @@ bool PleStoreReader::ReadRows(uint64_t first_row, uint64_t n_rows, void* out,
   std::FILE* f = nullptr;
   if (fopen_s(&f, path_.c_str(), "rb") != 0 || !f) { err = "cannot open " + path_; return false; }
   const uint64_t off = header_.data_offset + first_row * RowBytes();
-  if (std::fseek(f, static_cast<long>(off), SEEK_SET) != 0) {
+  if (_fseeki64(f, static_cast<__int64>(off), SEEK_SET) != 0) {
     std::fclose(f);
     err = "seek failed";
     return false;

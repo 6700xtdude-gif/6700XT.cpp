@@ -1,0 +1,13 @@
+{
+  "tensors": 6,
+  "tensor_range": [0, 5],
+  "rows": 15000072,
+  "dim": 160,
+  "file_shards": [5,6],
+  "file_bytes": 4800027136,
+  "rows_sampled": 44,
+  "rows_mismatched": 0,
+  "past_end_rejected": true,
+  "sources_deleted": false,
+  "pass": true
+}
