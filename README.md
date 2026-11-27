@@ -133,6 +133,30 @@ s dense(L) -> [retire pending: wait experts + combine] -> s experts(L)
   overlap is speculative/MTP verification — that is the M4 lever.
 
 
+### M3.4 — MTP k=2 dense-path feasibility (`Observed` 2026-11-27)
+
+```powershell
+.\build\n22_m34_m2_probe.exe reports\m3_4_m2_probe.json
+```
+
+New `m3_gemm_q8_m2` shader (weights read once, two activation rows, 16.9 KiB LDS). Runs the two
+largest GDN dense projections (`in_proj_qkv` + `in_proj_z`, 42.5 MiB of Q8) tight-loop as two M=1
+passes vs one M=2 pass:
+
+| Path | ms/pair | ms/token | effective GB/s |
+| :--- | ---: | ---: | ---: |
+| M=1, two passes | `0.461` | `0.230` | `193.4` |
+| **M=2, one pass** | **`0.312`** | **`0.156`** | `142.7` |
+| **Per-token gain** | | **`1.48×`** | |
+
+- **Exact:** `2.98e-08` / `4.47e-08` max abs difference vs the M=1 results, so the two-row path is
+  arithmetic-neutral (same accumulation order per row).
+- **Not 2×:** halving weight traffic makes the kernel instruction-bound — effective bandwidth drops
+  `193.4 -> 142.7 GB/s`. `1.48×` is the honest ceiling for this tile shape, not the ideal `2×`.
+- **Consequence for `D2`:** MTP `k=2` alone moves a split-plane token from `~177` to `~120 ms`
+  (`~8.3 tok/s`); it does **not** reach `12`. `D2` needs the stack — hot experts in VRAM, the
+  two-stream overlap, *and* `k=2` verification — not any single lever.
+
 ### Fixed on the way: AVX2 worker-pool hang (`Observed`)
 
 `CpuAvx2Worker` could **re-run a batch** (the spin-then-wait path fell through with a stale
