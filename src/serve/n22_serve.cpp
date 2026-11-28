@@ -513,6 +513,26 @@ int main(int argc, char** argv) {
         JsonNumber(body, "max_tokens", mt);
         int n_gen = std::min(static_cast<int>(mt), max_tokens_cap);
 
+        // Graceful context guard: the QSA buffers are sized by --max-seq, so a
+        // longer request would hit the kernel limit. Fail with a clear 400
+        // (openai-style) instead of exiting the process mid-prefill.
+        {
+          const uint32_t need = static_cast<uint32_t>(ids.size()) +
+                                static_cast<uint32_t>(n_gen) + 2u;  // +2 burst margin
+          if (need > gc.max_seq) {
+            std::printf("[serve] context_length_exceeded prompt=%zu max_tokens=%d max_seq=%u\n",
+                        ids.size(), n_gen, gc.max_seq);
+            SendHeaders(c, "400 Bad Request", "application/json");
+            SendAll(c, "{\"error\":{\"type\":\"context_length_exceeded\",\"message\":\"prompt + "
+                       "max_tokens exceeds the server context window\",\"prompt_tokens\":" +
+                           std::to_string(ids.size()) + ",\"max_tokens\":" +
+                           std::to_string(n_gen) + ",\"max_seq\":" +
+                           std::to_string(gc.max_seq) + "}}");
+            closesocket(c);
+            return;
+          }
+        }
+
         std::string id = "chatcmpl-6700";
         int64_t created = static_cast<int64_t>(time(nullptr));
         uint32_t req_mtp_drafts = 0;
