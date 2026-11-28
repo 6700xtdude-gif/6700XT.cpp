@@ -80,6 +80,22 @@ struct RoutingInfo {
   std::vector<float> top_w;      // router weights (renormalized after subset filtering)
 };
 
+// KV / GDN rollback (Part B of reports/MTP_ROLLBACK_AND_SEMANTICS_2026-11-27.md).
+//
+// One per-layer 1-step snapshot of the *non-rewindable* persistent state. QSA
+// (`IndexedAttention`) layers carry no recurrent state: their k_cache / v_cache /
+// idx_k_raw / vis_mask are append-only per slot and roll back by `Truncate`, so
+// `valid` stays false for them. Gated DeltaNet (`LinearAttention`) layers carry
+// the recurrent `gdn_s` plus the conv1d history `conv_state`, which are folded
+// forward in place and cannot be recovered by rewinding a position counter; they
+// must be snapshotted and restored byte-for-byte. All dims come from ModelSpec
+// (Invariant I1); nothing here is a hardcoded model dimension.
+struct GdnStepState {
+  std::vector<float> gdn_s;      // [nv*dk*dv]            LinearAttention only; empty for QSA
+  std::vector<float> conv_state; // [(K-1)*cdim]          LinearAttention only; empty for QSA
+  bool valid = false;            // false for QSA / empty slots
+};
+
 class TaylormadeLayerRunner {
  public:
   ModelSpec sp;
@@ -110,6 +126,40 @@ class TaylormadeLayerRunner {
             const PackedLayerPackage* p, const std::vector<uint32_t>& hot_gpu_ids,
             uint32_t max_seq);
   void ResetState();
+
+  // --- KV / GDN rollback (additive; no new shaders; invariant I1 preserved) ---
+  //
+  // Synchronization invariants (caller must satisfy; documented, not enforced):
+  //   * token boundary: exactly N tokens processed, no partial-token state;
+  //   * all `SubmitAndWait()` drained (no open command list on `dx`);
+  //   * `CpuAvx2Worker::WaitBatch()` done (AVX2 expert worker idle;
+  //     `_mm_sfence` flushed, `b_cpu_rebar_out` writes complete);
+  //   * `Dx12Context::WaitIdle()` before any copy (snapshot or restore).
+  //
+  // GPU resource state at a clean boundary is `D3D12_RESOURCE_STATE_UNORDERED_ACCESS`
+  // for conv_state / gdn_s / k_cache / v_cache / idx_k_raw / vis_mask; the copy
+  // helpers transition to COPY_SOURCE / COPY_DEST and restore UNORDERED_ACCESS.
+  //
+  // Per-layer 1-step snapshot. QSA -> empty (valid=false); GDN -> gdn_s+conv_state.
+  // GDN `SnapshotState` reads back `dx->ReadbackImmediate`; restore `dx->UploadImmediate`.
+  [[nodiscard]] GdnStepState SnapshotState() const;
+  void RestoreState(const GdnStepState& s);          // GDN restore; QSA no-op
+  // GPU-resident zero-host variant (no PCIe/UMA round trip, no new shaders):
+  // `dst`/`src` sized >= GdnSnapshotBytes(); `dst`/`src` in D3D12_RESOURCE_STATE_COPY_DEST.
+  // Layout: [gdn_s bytes][conv_state bytes]. Two GPU->GPU `CopyBufferRegion`s (+barriers).
+  // QSA no-op. Caller must drain + `WaitIdle` first (same invariants above).
+  void SnapshotStateTo(GpuBuffer& dst);
+  void RestoreStateFrom(const GpuBuffer& src);
+  // Bytes needed for a packed GPU-resident GDN snapshot slot (0 for QSA).
+  [[nodiscard]] uint64_t GdnSnapshotBytes() const;
+  // QSA truncation. No KV/indexer byte restore is required: slots are written at
+  // `pos` and read only for `[0, seq_len)`, so shrinking seq_len to `new_len`
+  // (caller then passes `pos = new_len`) excludes the stale tail; stale slots are
+  // overwritten next token. Clears the stale tail `[new_len, max_seq)` of
+  // k_cache / v_cache / idx_k_raw / vis_mask so state is clean; recomputed anyway.
+  // No-op for GDN (`gdn_s`+`conv_state` cannot be rewound by a counter; restore
+  // them via RestoreState / RestoreStateFrom). Caller drained + `WaitIdle`.
+  void Truncate(uint32_t new_len);
 
   // Fixtures that pack a subset of the 512-expert table cannot satisfy arbitrary
   // router picks. When enabled, absent experts are dropped and the surviving

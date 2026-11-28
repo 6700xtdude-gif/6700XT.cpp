@@ -363,6 +363,27 @@ tm_dx12_target(n22_m4_fixes_test)
 target_compile_options(n22_m4_fixes_test PRIVATE /arch:AVX2)
 target_link_libraries(n22_m4_fixes_test PRIVATE bcrypt)
 
+# KV / GDN rollback determinism test (Part B): RollbackRestoresBitIdenticalState + negative controls
+# Uses specs/synthetic_tiny.model_spec.json (no external model downloads); temperature=0 equivalent.
+add_executable(n22_rollback_test
+  src/bench/rollback_test.cpp
+  src/serve/graph_model.cpp
+  src/core/layer_runtime.cpp
+  src/core/model_spec.cpp
+  src/core/dx12_context.cpp
+  src/core/cpu_avx2_worker.cpp
+  src/core/ple.cpp
+  src/core/ple_layer.cpp
+  src/io/safetensors.cpp
+  src/pack/n22_pack.cpp
+  src/pack/n22_stream.cpp
+  src/pack/ple_store.cpp
+  ${SH_M2_F32} ${SH_M2_Q8} ${SH_M2_Q4} ${SH_M2_Q3} ${SH_M2_SWIGLU}
+  ${SH_M2_NORMS} ${SH_M2_HC} ${SH_M2_GDN} ${SH_M2_QSA} ${SH_M2_MOE} ${SH_M3_Q4M4})
+tm_dx12_target(n22_rollback_test)
+target_compile_options(n22_rollback_test PRIVATE /arch:AVX2)
+target_link_libraries(n22_rollback_test PRIVATE bcrypt)
+
 # M4 - .n22 header/TOC guard test (bounds + record-count consistency)
 add_executable(n22_toc_guard_test
   src/bench/n22_toc_guard_test.cpp

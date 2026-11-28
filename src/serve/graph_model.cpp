@@ -244,6 +244,7 @@ bool GraphModel::Init(const Config& cfg, std::string& err) {
     for (auto& r : runners_) r->UploadHyper(hyper_zero);
   }
 
+  EnsureCheckpointSlot();
   ready_ = true;
   return true;
 }
@@ -422,6 +423,7 @@ bool GraphModel::InitFromStore(const Config& cfg, std::string& err) {
     for (auto& r : runners_) r->UploadHyper(hyper_zero);
   }
 
+  EnsureCheckpointSlot();
   ready_ = true;
   return true;
 }
@@ -660,6 +662,139 @@ std::vector<float> GraphModel::Logits(const std::vector<uint32_t>& ids) {
   dx_.SubmitAndWait();
   dx_.ReadbackImmediate(b_logits_, out.data(), V * 4ull);
   return out;
+}
+
+// --- Speculative KV / GDN rollback (Part B) ---------------------------------
+
+void GraphModel::EnsureCheckpointSlot() { EnsureCheckpointSlot(checkpoint_slot_); }
+
+void GraphModel::EnsureCheckpointSlot(SpeculativeCheckpoint& slot) {
+  uint32_t n_gdn = 0;
+  for (const auto& r : runners_)
+    if (r->ltype == LayerType::LinearAttention) ++n_gdn;
+  if (slot.gpu_layers.size() != n_gdn) slot.gpu_layers.resize(n_gdn);
+  uint32_t gi = 0;
+  for (const auto& r : runners_) {
+    if (r->ltype != LayerType::LinearAttention) continue;
+    const uint64_t bytes = r->GdnSnapshotBytes();
+    GpuBuffer& b = slot.gpu_layers[gi++];
+    if (!b.res || b.size < bytes) {
+      // D3D12_HEAP_TYPE_DEFAULT + no UAV flag; used only as COPY_DEST/COPY_SOURCE.
+      // Kept in D3D12_RESOURCE_STATE_COPY_DEST for the whole checkpoint lifetime.
+      b = dx_.CreateBuffer(bytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE,
+                           D3D12_RESOURCE_STATE_COPY_DEST);
+    }
+  }
+}
+
+GraphModel::SpeculativeCheckpoint GraphModel::SnapshotSpeculativeState() {
+  SpeculativeCheckpoint ck;
+  // Drain order (blueprint B.3.2): no open list; CPU worker idle; WaitIdle.
+  dx_.WaitIdle();
+  cpu_.WaitBatch();
+  ck.pos = static_cast<uint32_t>(cached_ids_.size());
+  ck.cached_ids = cached_ids_;
+  ck.cached_ple_ctx = cached_ple_ctx_;
+  if (has_ple_) ck.ple_conv_state = ple_layer_.SnapshotConvState();
+  ck.layers.resize(runners_.size());
+  for (size_t li = 0; li < runners_.size(); ++li)
+    ck.layers[li] = runners_[li]->SnapshotState();  // readback + WaitIdle inside
+  ck.gpu_resident = false;
+  dx_.WaitIdle();
+  return ck;
+}
+
+void GraphModel::SnapshotSpeculativeStateInto(SpeculativeCheckpoint& slot) {
+  // GPU-resident zero-copy variant (no host bytes for GDN; +same VRAM slot).
+  dx_.WaitIdle();
+  cpu_.WaitBatch();
+  slot.pos = static_cast<uint32_t>(cached_ids_.size());
+  slot.cached_ids = cached_ids_;
+  slot.cached_ple_ctx = cached_ple_ctx_;
+  if (has_ple_) slot.ple_conv_state = ple_layer_.SnapshotConvState();
+  slot.layers.clear();
+  slot.gpu_resident = true;
+  EnsureCheckpointSlot(slot);
+  uint32_t gi = 0;
+  for (const auto& r : runners_) {
+    if (r->ltype != LayerType::LinearAttention) continue;
+    r->SnapshotStateTo(slot.gpu_layers[gi++]);  // GPU->GPU CopyBufferRegion; WaitIdle inside
+  }
+  dx_.WaitIdle();
+}
+
+void GraphModel::RollbackSpeculativeState(const SpeculativeCheckpoint& ckpt) {
+  // Restore order (blueprint B.3.2): WaitIdle; no ResetState; no scratch clear.
+  dx_.WaitIdle();
+  cpu_.WaitBatch();
+  const uint32_t N = ckpt.pos;
+  uint32_t gi = 0;
+  for (size_t li = 0; li < runners_.size(); ++li) {
+    TaylormadeLayerRunner* r = runners_[li].get();
+    r->Truncate(N);  // QSA: shrink seq_len + clear stale tail; GDN no-op
+    if (r->ltype == LayerType::LinearAttention) {
+      if (ckpt.gpu_resident) {
+        if (gi < ckpt.gpu_layers.size()) r->RestoreStateFrom(ckpt.gpu_layers[gi]);
+      } else if (li < ckpt.layers.size()) {
+        r->RestoreState(ckpt.layers[li]);
+      }
+      ++gi;
+    }
+  }
+  cached_ids_ = ckpt.cached_ids;                       // len N
+  if (cached_ids_.size() > N) cached_ids_.resize(N);   // safety clamp
+  if (has_ple_) {
+    ple_layer_.RestoreConvState(ckpt.ple_conv_state);  // PLE conv1d host state
+    cached_ple_ctx_ = ckpt.cached_ple_ctx;             // rolling n-gram context
+  }
+  dx_.WaitIdle();
+}
+
+void GraphModel::Truncate(uint32_t pos) {
+  // QSA-only truncation; does NOT restore GDN/PLE. cached_ids_.resize(min).
+  dx_.WaitIdle();
+  cpu_.WaitBatch();
+  for (auto& r : runners_) r->Truncate(pos);
+  if (cached_ids_.size() > pos) cached_ids_.resize(pos);
+}
+
+bool GraphModel::ReadbackAll(std::vector<uint8_t>& out) {
+  dx_.WaitIdle();
+  cpu_.WaitBatch();
+  out.clear();
+  auto append = [&](const void* p, size_t n) {
+    if (n == 0) return;
+    const uint8_t* b = static_cast<const uint8_t*>(p);
+    out.insert(out.end(), b, b + n);
+  };
+  auto rb_gpu = [&](const GpuBuffer& g) -> bool {
+    if (!g.res || g.size == 0) return true;
+    std::vector<uint8_t> tmp(static_cast<size_t>(g.size));
+    if (!dx_.ReadbackImmediate(g, tmp.data(), g.size, D3D12_RESOURCE_STATE_UNORDERED_ACCESS))
+      return false;
+    append(tmp.data(), tmp.size());
+    return true;
+  };
+  for (const auto& rp : runners_) {
+    const TaylormadeLayerRunner* r = rp.get();
+    if (r->ltype == LayerType::LinearAttention) {
+      if (!rb_gpu(r->gdn_s)) return false;
+      if (!rb_gpu(r->conv_state)) return false;
+    } else {
+      if (!rb_gpu(r->k_cache)) return false;
+      if (!rb_gpu(r->v_cache)) return false;
+      if (!rb_gpu(r->idx_k_raw)) return false;
+      if (!rb_gpu(r->vis_mask)) return false;  // read as raw u32 bytes
+    }
+  }
+  if (has_ple_) {
+    const std::vector<float> ple_conv = ple_layer_.SnapshotConvState();
+    append(ple_conv.data(), ple_conv.size() * sizeof(float));
+    append(cached_ple_ctx_.data(), cached_ple_ctx_.size() * sizeof(uint32_t));
+  }
+  append(cached_ids_.data(), cached_ids_.size() * sizeof(uint32_t));
+  dx_.WaitIdle();
+  return true;
 }
 
 }  // namespace tmade

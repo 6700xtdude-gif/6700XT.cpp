@@ -231,6 +231,10 @@ CpuAvx2Worker::CpuAvx2Worker(uint32_t num_threads) {
   for (uint32_t i = 0; i < n; ++i) {
     threads_.emplace_back(&CpuAvx2Worker::WorkerLoop, this, i);
   }
+  // WaitBatch() before any StartBatch() must not block: start "idle-complete".
+  // StartBatch resets this to 0 for each new batch; workers increment back to
+  // num_workers_ when done. (KV/GDN rollback calls WaitBatch at clean boundaries.)
+  active_workers_done_ = n;
 }
 
 CpuAvx2Worker::~CpuAvx2Worker() {

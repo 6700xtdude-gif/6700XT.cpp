@@ -70,6 +70,13 @@ void PleLayer::ResetState() {
   std::fill(conv_state_.begin(), conv_state_.end(), 0.0f);
 }
 
+void PleLayer::RestoreConvState(const std::vector<float>& s) {
+  const size_t n = conv_state_.size();
+  // Restore bit-for-bit; zero-pad shorter snapshots and truncate longer ones so
+  // the conv history length is always short_conv_state_len()*hc_hidden().
+  for (size_t i = 0; i < n; ++i) conv_state_[i] = (i < s.size()) ? s[i] : 0.0f;
+}
+
 bool PleLayer::Forward(const float* hidden_in, const float* embeddings, uint32_t t, float* out) {
   if (t == 0) return true;
 

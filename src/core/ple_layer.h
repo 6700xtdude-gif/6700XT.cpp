@@ -53,6 +53,17 @@ class PleLayer {
   // Clears the convolution history. Call once at the start of a sequence.
   void ResetState();
 
+  // KV / GDN rollback (Part B): the conv1d history is folded forward in place and
+  // cannot be rewound by a position counter, so a 1-step speculative rollback
+  // must snapshot and restore it byte-for-byte. `conv_state_` is host-resident
+  // f32, `short_conv_state_len() * hc_hidden()` elems (no GPU sync needed).
+  //   SnapshotConvState(): copy of conv_state_ (bit-identical restore source).
+  //   RestoreConvState(): restore; size must match; zero-pad shorter / truncate
+  //                       longer input to short_conv_state_len()*hc_hidden();
+  //                       empty/short snapshots zero-fill, matching ResetState.
+  [[nodiscard]] std::vector<float> SnapshotConvState() const { return conv_state_; }
+  void RestoreConvState(const std::vector<float>& s);
+
   // hidden_in  [t * hc_hidden]      widened residual
   // embeddings [t * ple_embed_dim]
   // out        [t * hc_hidden]      the PLE contribution, added to hidden_in by

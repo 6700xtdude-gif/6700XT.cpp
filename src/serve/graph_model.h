@@ -57,6 +57,60 @@ class GraphModel : public IModel {
 
   const ModelSpec& spec() const { return sp_; }
 
+  // --- Speculative KV / GDN rollback (Part B, additive; invariant I7 preserved) ---
+  //
+  // 1-step checkpoint captured at a clean token boundary N: exactly N tokens
+  // processed; all SubmitAndWait drained; CpuAvx2Worker idle (WaitBatch done);
+  // dx_.WaitIdle() before readback; no partial-token state. Nothing inside a
+  // ForwardHidden call; `temperature=0` sampling recommended (sampler is not
+  // model state and is NOT snapshotted here; see blueprint B.1.2).
+  //
+  // QSA k_cache / v_cache / idx_k_raw / vis_mask are NOT snapshotted: QSA slots
+  // are append-only per `pos` and read only for [0, seq_len), so Truncate(N)
+  // restores them; vis_mask is recomputed in mode1. Only GDN gdn_s + conv_state
+  // (folded forward, not rewindable) plus PLE conv_state_ + host caches are kept.
+  struct SpeculativeCheckpoint {
+    uint32_t pos = 0;                         // token count N at snapshot
+    std::vector<uint32_t> cached_ids;         // cached_ids_ snapshot (len N)
+    std::vector<uint32_t> cached_ple_ctx;     // len ple context_len; has_ple_ only
+    std::vector<float> ple_conv_state;        // PleLayer::conv_state_; has_ple_ only
+    std::vector<GdnStepState> layers;         // host-staging; size runners_.size(); GDN filled
+    // GPU-resident 1-slot variant (SnapshotSpeculativeStateInto): per-GDN-layer
+    // packed [gdn_s|conv_state] buffer via CopyBufferRegion; layers left empty.
+    bool gpu_resident = false;
+    std::vector<GpuBuffer> gpu_layers;        // size = #GDN layers; D3D12_RESOURCE_STATE_COPY_DEST
+  };
+
+  // Capture full mutable state at boundary pos=N (host staging). Bit-identical restore.
+  [[nodiscard]] SpeculativeCheckpoint SnapshotSpeculativeState();
+  // Restore to snapshot: Truncate(N) QSA; restore GDN gdn_s+conv_state; restore
+  // PLE conv_state_ + cached_ple_ctx_; cached_ids_=snap (size N). No ResetState.
+  // Next Logits recomputes vis_mask; result bit-identical (see n22_rollback_test).
+  void RollbackSpeculativeState(const SpeculativeCheckpoint& ckpt);
+  // QSA-only truncation; does NOT restore GDN/PLE (pair with snapshot for reject).
+  // cached_ids_.resize(min(pos, size)); next pos=pos; no-op if pos>=size.
+  void Truncate(uint32_t pos);
+
+  // GPU-resident 1-slot variant (no host bytes for GDN; zero new shaders):
+  // pre-allocated slot; per-GDN CopyBufferRegion into slot.gpu_layers. host PLE +
+  // cached ids as above. `slot` GPU buffers are created once and reused.
+  void SnapshotSpeculativeStateInto(SpeculativeCheckpoint& slot);
+  // Convenience over the pre-allocated 1-slot member `checkpoint_slot_`.
+  [[nodiscard]] SpeculativeCheckpoint& CheckpointSlot() { return checkpoint_slot_; }
+  void SnapshotSpeculativeStateIntoSlot() { SnapshotSpeculativeStateInto(checkpoint_slot_); }
+  void RollbackSpeculativeStateSlot() { RollbackSpeculativeState(checkpoint_slot_); }
+
+  // cached_ids_ (token ids currently held in KV/GDN/PLE state); len == pos.
+  const std::vector<uint32_t>& cached_ids() const { return cached_ids_; }
+  uint32_t cached_ple_ctx_len() const { return static_cast<uint32_t>(cached_ple_ctx_.size()); }
+
+  // memcmp-grade readback of ALL persistent mutable per-token state (invariant
+  // proof; temperature=0 deterministic). Caller drained + WaitIdle. Order:
+  //   per layer in order: GDN -> [gdn_s|conv_state]; QSA -> [k_cache|v_cache|
+  //   idx_k_raw|vis_mask]; then PLE conv_state_ + cached_ple_ctx_ + cached_ids_.
+  // scratch / weights / experts_* / b_* excluded. Byte-exact vs fresh-prefix.
+  bool ReadbackAll(std::vector<uint8_t>& out);
+
  private:
   bool InitFromStore(const Config& cfg, std::string& err);
   std::vector<float> ForwardHidden(const std::vector<uint32_t>& ids);
@@ -89,6 +143,14 @@ class GraphModel : public IModel {
   std::vector<float> mixer_up_;       // [hcH, hc_lowrank]
   GpuBuffer b_final_;
   GpuBuffer b_logits_;
+
+  // 1-slot pre-allocated speculative checkpoint (GPU-resident GDN via
+  // CopyBufferRegion + host PLE + cached ids). Allocated once in Init.
+  SpeculativeCheckpoint checkpoint_slot_;
+
+  // Lazily ensure per-GDN slot buffers exist + are sized; (re)create COPY_DEST.
+  void EnsureCheckpointSlot();
+  void EnsureCheckpointSlot(SpeculativeCheckpoint& slot);
 };
 
 }  // namespace tmade

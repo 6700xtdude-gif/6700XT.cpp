@@ -385,6 +385,8 @@ bool TaylormadeLayerRunner::ReadVisMask(std::vector<uint32_t>& out) {
 }
 
 void TaylormadeLayerRunner::ResetState() {
+  // Drain in-flight work before overwriting persistent state (rollback/I7 invariant).
+  dx->WaitIdle();
   if (ltype == LayerType::LinearAttention) {
     std::vector<float> zc(conv_state.size / 4, 0.0f), zs(gdn_s.size / 4, 0.0f);
     dx->UploadImmediate(conv_state, zc.data(), zc.size() * 4, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -394,7 +396,131 @@ void TaylormadeLayerRunner::ResetState() {
     dx->UploadImmediate(k_cache, zk.data(), zk.size() * 4, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     dx->UploadImmediate(v_cache, zk.data(), zk.size() * 4, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     dx->UploadImmediate(idx_k_raw, zi.data(), zi.size() * 4, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    // vis_mask is rollback-relevant too (B.6/B.7): it is recomputed by mode1 for
+    // [0,seq_len) each token, but clearing it keeps ResetState + re-prefill clean
+    // and makes memcmp-style state comparisons deterministic. Was previously left
+    // untouched (harmless only because mode1 clears [0,seq_len) before reads).
+    if (vis_mask.res && max_seq_ > 0) {
+      std::vector<uint32_t> zm(max_seq_, 0u);
+      dx->UploadImmediate(vis_mask, zm.data(), zm.size() * 4ull, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    }
   }
+}
+
+// --- KV / GDN rollback ------------------------------------------------------
+
+uint64_t TaylormadeLayerRunner::GdnSnapshotBytes() const {
+  if (ltype != LayerType::LinearAttention) return 0;
+  return gdn_s.size + conv_state.size;
+}
+
+GdnStepState TaylormadeLayerRunner::SnapshotState() const {
+  GdnStepState out;
+  if (ltype != LayerType::LinearAttention || !gdn_s.res || !conv_state.res) return out;
+  dx->WaitIdle();
+  const uint64_t gdn_elems = gdn_s.size / 4ull;
+  const uint64_t conv_elems = conv_state.size / 4ull;
+  out.gdn_s.resize(gdn_elems);
+  out.conv_state.resize(conv_elems);
+  // ReadbackImmediate transitions UNORDERED_ACCESS -> COPY_SOURCE -> UNORDERED_ACCESS.
+  if (!dx->ReadbackImmediate(gdn_s, out.gdn_s.data(), gdn_elems * 4ull,
+                             D3D12_RESOURCE_STATE_UNORDERED_ACCESS))
+    return GdnStepState{};
+  if (!dx->ReadbackImmediate(conv_state, out.conv_state.data(), conv_elems * 4ull,
+                             D3D12_RESOURCE_STATE_UNORDERED_ACCESS))
+    return GdnStepState{};
+  out.valid = true;
+  return out;
+}
+
+void TaylormadeLayerRunner::RestoreState(const GdnStepState& s) {
+  if (ltype != LayerType::LinearAttention) return;            // QSA: nothing to restore
+  if (!gdn_s.res || !conv_state.res) return;
+  // Size must match the layer's persistent buffers exactly (no partial restore).
+  if (s.gdn_s.size() * 4ull != gdn_s.size || s.conv_state.size() * 4ull != conv_state.size) return;
+  dx->WaitIdle();  // no in-flight reads/writes before overwriting
+  // UploadImmediate transitions COPY_DEST -> UNORDERED_ACCESS after the copy.
+  dx->UploadImmediate(gdn_s, s.gdn_s.data(), s.gdn_s.size() * 4ull,
+                      D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+  dx->UploadImmediate(conv_state, s.conv_state.data(), s.conv_state.size() * 4ull,
+                      D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+}
+
+void TaylormadeLayerRunner::SnapshotStateTo(GpuBuffer& dst) {
+  if (ltype != LayerType::LinearAttention || !gdn_s.res || !conv_state.res || !dst.res) return;
+  const uint64_t gdn_bytes = gdn_s.size, conv_bytes = conv_state.size;
+  if (dst.size < gdn_bytes + conv_bytes) return;  // caller must size the slot
+  dx->WaitIdle();
+  dx->BeginList();
+  dx->Transition(gdn_s, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+  dx->Transition(conv_state, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+  // `dst` must be in D3D12_RESOURCE_STATE_COPY_DEST (slot owned by caller).
+  dx->list->CopyBufferRegion(dst.res.Get(), 0, gdn_s.res.Get(), 0, gdn_bytes);
+  dx->list->CopyBufferRegion(dst.res.Get(), gdn_bytes, conv_state.res.Get(), 0, conv_bytes);
+  dx->Transition(gdn_s, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+  dx->Transition(conv_state, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+  dx->SubmitAndWait();
+}
+
+void TaylormadeLayerRunner::RestoreStateFrom(const GpuBuffer& src) {
+  if (ltype != LayerType::LinearAttention || !gdn_s.res || !conv_state.res || !src.res) return;
+  const uint64_t gdn_bytes = gdn_s.size, conv_bytes = conv_state.size;
+  if (src.size < gdn_bytes + conv_bytes) return;
+  dx->WaitIdle();
+  dx->BeginList();
+  dx->Transition(src, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE);
+  dx->Transition(gdn_s, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST);
+  dx->Transition(conv_state, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST);
+  dx->list->CopyBufferRegion(gdn_s.res.Get(), 0, src.res.Get(), 0, gdn_bytes);
+  dx->list->CopyBufferRegion(conv_state.res.Get(), 0, src.res.Get(), gdn_bytes, conv_bytes);
+  dx->Transition(gdn_s, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+  dx->Transition(conv_state, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+  dx->Transition(src, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+  dx->SubmitAndWait();
+}
+
+void TaylormadeLayerRunner::Truncate(uint32_t new_len) {
+  // GDN has no positional cursor and no inverse fold; rewind requires RestoreState.
+  if (ltype != LayerType::IndexedAttention || max_seq_ == 0) return;
+  uint32_t keep = new_len;
+  if (keep > max_seq_) keep = max_seq_;
+  if (keep >= max_seq_) return;  // no stale tail
+  // QSA slots are written at `pos` and read only for [0, seq_len); shrinking
+  // seq_len to `keep` (caller passes pos=keep) already excludes slot `keep`.
+  // Clearing the stale tail is optional hygiene; it makes state memcmp-clean.
+  const uint64_t kv_stride = sp.attn_kv_dim();       // elems per token in k_cache/v_cache
+  const uint64_t idx_stride = sp.indexer_head_dim;   // elems per token in idx_k_raw
+  const uint64_t kv_tail = static_cast<uint64_t>(max_seq_ - keep) * kv_stride;
+  const uint64_t idx_tail = static_cast<uint64_t>(max_seq_ - keep) * idx_stride;
+  const uint64_t mask_tail = static_cast<uint64_t>(max_seq_ - keep);
+  const uint64_t kv_off = static_cast<uint64_t>(keep) * kv_stride * 4ull;
+  const uint64_t idx_off = static_cast<uint64_t>(keep) * idx_stride * 4ull;
+  const uint64_t mask_off = static_cast<uint64_t>(keep) * 4ull;
+  if (kv_tail == 0 && idx_tail == 0 && mask_tail == 0) return;
+
+  uint64_t max_bytes = mask_tail * 4ull;
+  max_bytes = std::max(max_bytes, kv_tail * 4ull);
+  max_bytes = std::max(max_bytes, idx_tail * 4ull);
+  GpuBuffer zeros = dx->CreateBuffer(max_bytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE,
+                                     D3D12_RESOURCE_STATE_GENERIC_READ);
+  if (!zeros.res || !zeros.mapped) return;
+  std::memset(zeros.mapped, 0, static_cast<size_t>(max_bytes));
+
+  dx->WaitIdle();
+  dx->BeginList();
+  dx->Transition(k_cache, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST);
+  dx->Transition(v_cache, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST);
+  dx->Transition(idx_k_raw, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST);
+  dx->Transition(vis_mask, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST);
+  dx->list->CopyBufferRegion(k_cache.res.Get(), kv_off, zeros.res.Get(), 0, kv_tail * 4ull);
+  dx->list->CopyBufferRegion(v_cache.res.Get(), kv_off, zeros.res.Get(), 0, kv_tail * 4ull);
+  dx->list->CopyBufferRegion(idx_k_raw.res.Get(), idx_off, zeros.res.Get(), 0, idx_tail * 4ull);
+  dx->list->CopyBufferRegion(vis_mask.res.Get(), mask_off, zeros.res.Get(), 0, mask_tail * 4ull);
+  dx->Transition(k_cache, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+  dx->Transition(v_cache, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+  dx->Transition(idx_k_raw, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+  dx->Transition(vis_mask, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+  dx->SubmitAndWait();
 }
 
 void TaylormadeLayerRunner::EmitGemv(const std::string& w_name,
