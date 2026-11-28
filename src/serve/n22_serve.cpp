@@ -437,8 +437,9 @@ int main(int argc, char** argv) {
           };
 
           if (spec_on) {
-            // Speculative: draft d for the next position, verify it against main's
-            // token, emit d on accept. Rejected drafts never enter the model.
+            // Wavefront speculative decode: t at layer l, draft d at layer l-1 in
+            // one overlapped pass; accepted d is emitted, rejected d is dropped via
+            // the mid-pair checkpoint (no reprocessing of t).
             std::vector<float> logits = model->Logits(ids);
             while (gen < static_cast<uint32_t>(n_gen)) {
               uint32_t t = sampler.Pick(logits, cfg);
@@ -453,26 +454,42 @@ int main(int argc, char** argv) {
                   have_draft = true;
                 }
               }
+
+              std::vector<float> l1, l2;
+              bool paired = false;
+              if (have_draft) {
+                paired = graph_model->LogitsPair(ids, t, d, l1, l2, /*checkpoint=*/true);
+                if (paired) {
+                  ++req_mtp_drafts;
+                  mtp_drafts_total.fetch_add(1, std::memory_order_relaxed);
+                }
+              }
+
               ids.push_back(t);
               gen_ids.push_back(t);
               ++gen;
               emit_delta();
-              if (gen >= static_cast<uint32_t>(n_gen)) break;
+              if (gen >= static_cast<uint32_t>(n_gen)) {
+                if (paired) graph_model->RollbackPair();  // d was processed but is not used
+                break;
+              }
 
-              logits = model->Logits(ids);  // processes t
-              if (have_draft) {
-                ++req_mtp_drafts;
-                mtp_drafts_total.fetch_add(1, std::memory_order_relaxed);
-                if (sampler.Pick(logits, greedy) == d) {
-                  ++req_mtp_accepted;
-                  mtp_drafts_accepted.fetch_add(1, std::memory_order_relaxed);
-                  ids.push_back(d);
-                  gen_ids.push_back(d);
-                  ++gen;
-                  emit_delta();
-                  if (gen >= static_cast<uint32_t>(n_gen)) break;
-                  logits = model->Logits(ids);  // processes d, carries bonus logits
-                }
+              if (!paired) {
+                logits = model->Logits(ids);
+                continue;
+              }
+
+              if (sampler.Pick(l1, greedy) == d) {
+                ++req_mtp_accepted;
+                mtp_drafts_accepted.fetch_add(1, std::memory_order_relaxed);
+                ids.push_back(d);
+                gen_ids.push_back(d);
+                ++gen;
+                emit_delta();
+                logits = l2;
+              } else {
+                graph_model->RollbackPair();
+                logits = l1;
               }
             }
           } else {
@@ -536,6 +553,7 @@ int main(int argc, char** argv) {
           uint32_t gen = 0;
 
           if (spec_on) {
+            // Wavefront speculative decode (same state machine as the stream path).
             std::vector<float> logits = model->Logits(ids);
             while (gen < static_cast<uint32_t>(n_gen)) {
               uint32_t t = sampler.Pick(logits, cfg);
@@ -550,24 +568,40 @@ int main(int argc, char** argv) {
                   have_draft = true;
                 }
               }
+
+              std::vector<float> l1, l2;
+              bool paired = false;
+              if (have_draft) {
+                paired = graph_model->LogitsPair(ids, t, d, l1, l2, /*checkpoint=*/true);
+                if (paired) {
+                  ++req_mtp_drafts;
+                  mtp_drafts_total.fetch_add(1, std::memory_order_relaxed);
+                }
+              }
+
               ids.push_back(t);
               gen_ids.push_back(t);
               ++gen;
-              if (gen >= static_cast<uint32_t>(n_gen)) break;
+              if (gen >= static_cast<uint32_t>(n_gen)) {
+                if (paired) graph_model->RollbackPair();
+                break;
+              }
 
-              logits = model->Logits(ids);  // processes t
-              if (have_draft) {
-                ++req_mtp_drafts;
-                mtp_drafts_total.fetch_add(1, std::memory_order_relaxed);
-                if (sampler.Pick(logits, greedy) == d) {
-                  ++req_mtp_accepted;
-                  mtp_drafts_accepted.fetch_add(1, std::memory_order_relaxed);
-                  ids.push_back(d);
-                  gen_ids.push_back(d);
-                  ++gen;
-                  if (gen >= static_cast<uint32_t>(n_gen)) break;
-                  logits = model->Logits(ids);  // processes d, carries bonus logits
-                }
+              if (!paired) {
+                logits = model->Logits(ids);
+                continue;
+              }
+
+              if (sampler.Pick(l1, greedy) == d) {
+                ++req_mtp_accepted;
+                mtp_drafts_accepted.fetch_add(1, std::memory_order_relaxed);
+                ids.push_back(d);
+                gen_ids.push_back(d);
+                ++gen;
+                logits = l2;
+              } else {
+                graph_model->RollbackPair();
+                logits = l1;
               }
             }
           } else {

@@ -150,6 +150,10 @@ class TaylormadeLayerRunner {
   // QSA no-op. Caller must drain + `WaitIdle` first (same invariants above).
   void SnapshotStateTo(GpuBuffer& dst);
   void RestoreStateFrom(const GpuBuffer& src);
+  // Batched variants: record the copies into the caller's open command list.
+  // Caller submits. Same buffer-state preconditions as above.
+  void RecordSnapshotTo(GpuBuffer& dst);
+  void RecordRestoreFrom(const GpuBuffer& src);
   // Bytes needed for a packed GPU-resident GDN snapshot slot (0 for QSA).
   [[nodiscard]] uint64_t GdnSnapshotBytes() const;
   // QSA truncation. No KV/indexer byte restore is required: slots are written at

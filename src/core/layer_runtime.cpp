@@ -497,6 +497,33 @@ void TaylormadeLayerRunner::RestoreStateFrom(const GpuBuffer& src) {
   dx->SubmitAndWait();
 }
 
+void TaylormadeLayerRunner::RecordSnapshotTo(GpuBuffer& dst) {
+  if (ltype != LayerType::LinearAttention || !gdn_s.res || !conv_state.res || !dst.res) return;
+  const uint64_t gdn_bytes = gdn_s.size, conv_bytes = conv_state.size;
+  if (dst.size < gdn_bytes + conv_bytes) return;
+  // Caller's list is open; `dst` is COPY_DEST, buffers are UNORDERED_ACCESS.
+  dx->Transition(gdn_s, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+  dx->Transition(conv_state, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+  dx->list->CopyBufferRegion(dst.res.Get(), 0, gdn_s.res.Get(), 0, gdn_bytes);
+  dx->list->CopyBufferRegion(dst.res.Get(), gdn_bytes, conv_state.res.Get(), 0, conv_bytes);
+  dx->Transition(gdn_s, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+  dx->Transition(conv_state, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+}
+
+void TaylormadeLayerRunner::RecordRestoreFrom(const GpuBuffer& src) {
+  if (ltype != LayerType::LinearAttention || !gdn_s.res || !conv_state.res || !src.res) return;
+  const uint64_t gdn_bytes = gdn_s.size, conv_bytes = conv_state.size;
+  if (src.size < gdn_bytes + conv_bytes) return;
+  dx->Transition(src, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE);
+  dx->Transition(gdn_s, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST);
+  dx->Transition(conv_state, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST);
+  dx->list->CopyBufferRegion(gdn_s.res.Get(), 0, src.res.Get(), 0, gdn_bytes);
+  dx->list->CopyBufferRegion(conv_state.res.Get(), 0, src.res.Get(), gdn_bytes, conv_bytes);
+  dx->Transition(gdn_s, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+  dx->Transition(conv_state, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+  dx->Transition(src, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+}
+
 void TaylormadeLayerRunner::Truncate(uint32_t new_len) {
   // GDN has no positional cursor and no inverse fold; rewind requires RestoreState.
   if (ltype != LayerType::IndexedAttention || max_seq_ == 0) return;

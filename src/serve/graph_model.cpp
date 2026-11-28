@@ -788,14 +788,21 @@ void GraphModel::ResetState() {
 }
 
 std::vector<float> GraphModel::Logits(const std::vector<uint32_t>& ids) {
-  const uint32_t H = sp_.hidden_size;
-  const uint32_t V = sp_.vocab_size;
-  const uint32_t hcH = sp_.hc_hidden_size();
-  std::vector<float> out(V, 0.0f);
+  std::vector<float> out(sp_.vocab_size, 0.0f);
   if (!ready_) return out;
 
   std::vector<float> hstate = ForwardHidden(ids);
   last_hstate_ = hstate;  // pre-mixer hcH residual for MTP draft head
+  LogitsFromHstate(hstate, out);
+  return out;
+}
+
+void GraphModel::LogitsFromHstate(const std::vector<float>& hstate,
+                                  std::vector<float>& out) {
+  const uint32_t H = sp_.hidden_size;
+  const uint32_t V = sp_.vocab_size;
+  const uint32_t hcH = sp_.hc_hidden_size();
+  out.assign(V, 0.0f);
 
   // Global hyper-connection mixer (Qwen4ExpTextGatedResidual, use_combine=False):
   // grouped RMSNorm, low-rank gate, then mean over the four branches directly into lm_head.
@@ -854,7 +861,262 @@ std::vector<float> GraphModel::Logits(const std::vector<uint32_t>& ids) {
   dx_.list->Dispatch((mv.rows + 31u) / 32u, 1, 1);
   dx_.SubmitAndWait();
   dx_.ReadbackImmediate(b_logits_, out.data(), V * 4ull);
-  return out;
+  return;
+}
+
+// --- Two-token wavefront verify (batch groundwork) ---------------------------
+
+bool GraphModel::LogitsPair(const std::vector<uint32_t>& ids, uint32_t t1, uint32_t t2,
+                            std::vector<float>& logits1, std::vector<float>& logits2,
+                            bool checkpoint) {
+  if (!ready_) return false;
+  const uint32_t hcH = sp_.hc_hidden_size();
+  const uint32_t n = static_cast<uint32_t>(runners_.size());
+  if (n == 0) return false;
+
+  if (checkpoint) {
+    EnsurePairSlots();
+    pair_ckpt_.valid = false;
+    pair_ckpt_.ple_conv.clear();
+  }
+  // Layer -> GDN slot index (-1 for QSA); filled once per call.
+  std::vector<int> gdn_slot_of(n, -1);
+  if (checkpoint) {
+    int gi = 0;
+    for (uint32_t li = 0; li < n; ++li) {
+      if (runners_[li]->ltype == LayerType::LinearAttention) gdn_slot_of[li] = gi++;
+    }
+  }
+
+  // Establish the prefix: continue if `ids` extends the cache, otherwise re-prefill.
+  if (cached_ids_ != ids) {
+    const bool extends = !cached_ids_.empty() && ids.size() > cached_ids_.size() &&
+                         std::equal(cached_ids_.begin(), cached_ids_.end(), ids.begin());
+    if (!extends) ResetState();
+    if (cached_ids_.size() < ids.size()) {
+      std::vector<float> throwaway = Logits(ids);
+      (void)throwaway;
+    }
+  }
+  if (cached_ids_ != ids) return false;
+
+  const uint32_t pos1 = static_cast<uint32_t>(ids.size());
+  const uint32_t pos2 = pos1 + 1;
+
+  std::vector<float> embed1 = EmbedRow(t1);
+  std::vector<float> embed2 = EmbedRow(t2);
+
+  struct Job {
+    TaylormadeLayerRunner* runner;
+    TaylormadeLayerRunner* prev;  // holds this token's previous-layer output
+    uint32_t tok;
+    uint32_t pos;
+    uint32_t layer;
+    int slot;  // 0 = t1, 1 = t2
+    bool ple;
+    bool last;
+  };
+
+  // Order: step s handles (t1, layer s) then (t2, layer s-1). Token 2 always lags
+  // token 1 by exactly one layer, so its dense pass overlaps token 1's experts.
+  std::vector<Job> jobs;
+  jobs.reserve(2 * n);
+  for (uint32_t s = 0; s <= n; ++s) {
+    if (s < n) {
+      jobs.push_back({runners_[s].get(), s ? runners_[s - 1].get() : nullptr, t1, pos1, s, 0,
+                      s == ple_layer_idx_, s + 1 == n});
+    }
+    if (s >= 1 && s - 1 < n) {
+      const uint32_t li = s - 1;
+      jobs.push_back({runners_[li].get(), li ? runners_[li - 1].get() : nullptr, t2, pos2, li, 1,
+                      li == ple_layer_idx_, li + 1 == n});
+    }
+  }
+
+  std::vector<float> hfinal[2];
+  bool have_final[2] = {false, false};
+
+  Job* pending = nullptr;
+
+  auto copy_hyper = [&](TaylormadeLayerRunner* from, TaylormadeLayerRunner* to) {
+    dx_.Transition(from->b_hyper, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                   D3D12_RESOURCE_STATE_COPY_SOURCE);
+    dx_.Transition(to->b_hyper, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                   D3D12_RESOURCE_STATE_COPY_DEST);
+    dx_.list->CopyBufferRegion(to->b_hyper.res.Get(), 0, from->b_hyper.res.Get(), 0, hcH * 4ull);
+    dx_.Transition(from->b_hyper, D3D12_RESOURCE_STATE_COPY_SOURCE,
+                   D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    dx_.Transition(to->b_hyper, D3D12_RESOURCE_STATE_COPY_DEST,
+                   D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+  };
+
+  auto retire = [&](Job* j) {
+    j->runner->WaitExperts();
+    dx_.BeginList();
+    j->runner->EmitResidualCombine(true);  // readback copy; math is identical to is_last
+    if (checkpoint && j->slot == 0) {
+      const int gs = gdn_slot_of[j->layer];
+      if (gs >= 0 && static_cast<size_t>(gs) < pair_ckpt_.gdn_slots.size()) {
+        j->runner->RecordSnapshotTo(pair_ckpt_.gdn_slots[gs]);  // batched into this list
+      }
+    }
+    dx_.SubmitAndWait();
+    if (j->last) {
+      hfinal[j->slot] = j->runner->ReadHyper();
+      have_final[j->slot] = true;
+    }
+  };
+
+  // PLE scratch (host side), same shapes as ForwardHidden.
+  std::vector<uint64_t> ple_indices;
+  std::vector<uint16_t> ple_bf16;
+  std::vector<float> ple_emb;
+  std::vector<float> ple_delta;
+  if (has_ple_) {
+    ple_indices.resize(ple_indexer_.Config().head_count());
+    ple_bf16.resize(ple_indexer_.Config().ple_embed_dim);
+    ple_emb.resize(ple_indexer_.Config().ple_embed_dim);
+    ple_delta.resize(hcH);
+  }
+
+  for (Job& j : jobs) {
+    // Reusing the pending runner (or reading it as input) requires its combine first.
+    if (pending != nullptr && (pending->runner == j.prev || pending->runner == j.runner)) {
+      retire(pending);
+      pending = nullptr;
+    }
+
+    // ---- Input staging ----
+    if (j.prev == nullptr) {
+      std::vector<float> h = (j.slot == 0) ? embed1 : embed2;
+      if (j.ple && has_ple_) {
+        ple_indexer_.ComputeIndices(&j.tok, 1, cached_ple_ctx_.data(), ple_indices.data());
+        std::string ple_err;
+        if (ple_reader_.Gather(ple_indices.data(), ple_indexer_.Config().head_count(),
+                               ple_bf16.data(), ple_err)) {
+          for (size_t k = 0; k < ple_bf16.size(); ++k) ple_emb[k] = Bf16ToF32(ple_bf16[k]);
+          if (ple_layer_.Forward(h.data(), ple_emb.data(), 1, ple_delta.data())) {
+            for (size_t k = 0; k < h.size(); ++k) h[k] += ple_delta[k];
+          }
+        }
+        ple_indexer_.AdvanceContext(cached_ple_ctx_, &j.tok, 1);
+        if (checkpoint && j.slot == 0) {
+          pair_ckpt_.ple_conv = ple_layer_.SnapshotConvState();
+          pair_ckpt_.ple_ctx = cached_ple_ctx_;
+        }
+      }
+      j.runner->UploadHyper(h);
+    } else if (j.ple && has_ple_) {
+      std::vector<float> h = j.prev->ReadHyper();
+      ple_indexer_.ComputeIndices(&j.tok, 1, cached_ple_ctx_.data(), ple_indices.data());
+      std::string ple_err;
+      if (ple_reader_.Gather(ple_indices.data(), ple_indexer_.Config().head_count(),
+                             ple_bf16.data(), ple_err)) {
+        for (size_t k = 0; k < ple_bf16.size(); ++k) ple_emb[k] = Bf16ToF32(ple_bf16[k]);
+        if (ple_layer_.Forward(h.data(), ple_emb.data(), 1, ple_delta.data())) {
+          for (size_t k = 0; k < h.size(); ++k) h[k] += ple_delta[k];
+        }
+      }
+      ple_indexer_.AdvanceContext(cached_ple_ctx_, &j.tok, 1);
+      if (checkpoint && j.slot == 0) {
+        pair_ckpt_.ple_conv = ple_layer_.SnapshotConvState();
+        pair_ckpt_.ple_ctx = cached_ple_ctx_;
+      }
+      j.runner->UploadHyper(h);
+    } else {
+      dx_.BeginList();
+      copy_hyper(j.prev, j.runner);
+      dx_.SubmitAndWait();
+    }
+
+    // ---- Dense + router (overlaps the pending expert batch) ----
+    dx_.BeginList();
+    j.runner->EmitDenseAndRouter(j.pos);
+    dx_.SubmitAndWait();
+    RoutingInfo ri = j.runner->ReadRouting();
+    if (routing_obs_) routing_obs_(j.layer, j.pos, ri.top_idx, ri.top_w);
+
+    // One CPU expert batch at a time: retire the previous one, then start this one.
+    if (pending != nullptr) {
+      retire(pending);
+      pending = nullptr;
+    }
+    j.runner->BeginExpertPass(ri);
+    dx_.BeginList();
+    j.runner->EmitExpertPass();
+    dx_.SubmitAndWait();
+    pending = &j;
+  }
+  if (pending != nullptr) retire(pending);
+
+  if (!have_final[0] || !have_final[1]) return false;
+
+  // ---- Logits for both positions ----
+  LogitsFromHstate(hfinal[0], logits1);
+  LogitsFromHstate(hfinal[1], logits2);
+
+  // ---- Commit state: two tokens processed ----
+  cached_ids_ = ids;
+  cached_ids_.push_back(t1);
+  cached_ids_.push_back(t2);
+  if (has_mtp_) {
+    if (mtp_hstate_hist_.size() <= pos2) mtp_hstate_hist_.resize(pos2 + 1);
+    mtp_hstate_hist_[pos1] = hfinal[0];
+    mtp_hstate_hist_[pos2] = hfinal[1];
+  }
+  last_hstate_ = hfinal[1];
+  if (checkpoint) {
+    pair_ckpt_.pos1 = pos1 + 1;  // tokens processed after t1
+    pair_ckpt_.cached_ids = ids;
+    pair_ckpt_.cached_ids.push_back(t1);
+    pair_ckpt_.h1 = hfinal[0];
+    pair_ckpt_.valid = true;
+  }
+  return true;
+}
+
+void GraphModel::EnsurePairSlots() {
+  uint32_t n_gdn = 0;
+  for (const auto& r : runners_)
+    if (r->ltype == LayerType::LinearAttention) ++n_gdn;
+  if (pair_ckpt_.gdn_slots.size() != n_gdn) pair_ckpt_.gdn_slots.resize(n_gdn);
+  uint32_t gi = 0;
+  for (const auto& r : runners_) {
+    if (r->ltype != LayerType::LinearAttention) continue;
+    const uint64_t bytes = r->GdnSnapshotBytes();
+    GpuBuffer& b = pair_ckpt_.gdn_slots[gi++];
+    if (!b.res || b.size < bytes) {
+      b = dx_.CreateBuffer(bytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE,
+                           D3D12_RESOURCE_STATE_COPY_DEST);
+    }
+  }
+}
+
+void GraphModel::RollbackPair() {
+  if (!pair_ckpt_.valid) return;
+  dx_.WaitIdle();
+  cpu_.WaitBatch();
+  const uint32_t N = pair_ckpt_.pos1;
+
+  // QSA: drop token2's slots (and stale tail); GDN: restore per-layer state.
+  for (auto& r : runners_) r->Truncate(N);
+  uint32_t gi = 0;
+  dx_.BeginList();
+  for (auto& r : runners_) {
+    if (r->ltype != LayerType::LinearAttention) continue;
+    if (gi < pair_ckpt_.gdn_slots.size()) r->RecordRestoreFrom(pair_ckpt_.gdn_slots[gi]);
+    ++gi;
+  }
+  dx_.SubmitAndWait();
+
+  cached_ids_ = pair_ckpt_.cached_ids;
+  if (has_ple_) {
+    ple_layer_.RestoreConvState(pair_ckpt_.ple_conv);
+    cached_ple_ctx_ = pair_ckpt_.ple_ctx;
+  }
+  if (mtp_hstate_hist_.size() > N) mtp_hstate_hist_.resize(N);
+  last_hstate_ = pair_ckpt_.h1;
+  pair_ckpt_.valid = false;
 }
 
 // --- MTP draft head (§A.1-A.3; Qwen4ExpForCausalLMMTP semantics) ------------

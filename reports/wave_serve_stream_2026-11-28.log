@@ -1,0 +1,6 @@
+﻿cmd: build\n22_serve.exe 8199 --graph --speculate ... ; POST stream=true max_tokens=12
+wall_ms: 4045 health_after: {"status":"ok","busy":false,"model":"taylormade-qwen38-flash-next","engine":"taylormade","mtp":true,"mtp_drafts":9,"mtp_accepted":3,"mtp_rate_pct":33.333333} sse_tail: ":"chat.completion.chunk","created":1795892234,"model":"taylormade-qwen38-flash-next","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+data: [DONE]
+
+

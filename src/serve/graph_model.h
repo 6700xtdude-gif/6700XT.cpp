@@ -70,6 +70,35 @@ class GraphModel : public IModel {
   // (deterministic, invariant I7).
   std::vector<float> Logits(const std::vector<uint32_t>& ids) override;
 
+  // Two-token wavefront verify (batch groundwork). Requires `ids` to be the
+  // current prefix (cached_ids_ == ids); Logits(ids) may be called first to
+  // establish it. Processes t1 at pos N and t2 at pos N+1 with token 2 lagging
+  // token 1 by one layer, overlapping token 2's dense pass with token 1's expert
+  // batch, then returns logits for both positions (N+1 and N+2). State advances
+  // by two tokens. Returns false if the prefix could not be established.
+  //
+  // Arithmetic per position is untouched, so the returned logits must match two
+  // sequential Logits calls bit-for-bit (verified by n22_pair_probe).
+  bool LogitsPair(const std::vector<uint32_t>& ids, uint32_t t1, uint32_t t2,
+                  std::vector<float>& logits1, std::vector<float>& logits2,
+                  bool checkpoint = false);
+
+  // Mid-pair checkpoint: state exactly after t1, so a rejected t2 costs nothing
+  // extra (no reprocessing). Filled by LogitsPair(..., checkpoint=true).
+  struct PairCheckpoint {
+    bool valid = false;
+    uint32_t pos1 = 0;                    // token count after t1
+    std::vector<uint32_t> cached_ids;     // prefix + t1
+    std::vector<float> h1;                // token1 final pre-mixer hstate
+    std::vector<float> ple_conv;          // PLE conv state after t1 (has_ple_)
+    std::vector<uint32_t> ple_ctx;        // PLE indexer n-gram context after t1
+    std::vector<GpuBuffer> gdn_slots;     // one per GDN layer, COPY_DEST
+  };
+  const PairCheckpoint& pair_checkpoint() const { return pair_ckpt_; }
+  // Restore the state after t1 (only after a checkpointed LogitsPair). Drops t2's
+  // KV slots, restores GDN + PLE conv, rewinds ids/history, keeps last_hstate_=h1.
+  void RollbackPair();
+
   const ModelSpec& spec() const { return sp_; }
 
   // Dedicated/shared WDDM usage in MiB (residency checks).
@@ -177,6 +206,8 @@ class GraphModel : public IModel {
  private:
   bool InitFromStore(const Config& cfg, std::string& err);
   std::vector<float> ForwardHidden(const std::vector<uint32_t>& ids);
+  // Mixer + shared lm_head for one pre-mixer hstate [hcH] -> logits [vocab].
+  void LogitsFromHstate(const std::vector<float>& hstate, std::vector<float>& out);
   std::vector<float> EmbedRow(uint32_t id) const;
 
   Config cfg_;
@@ -240,6 +271,8 @@ class GraphModel : public IModel {
   // Lazily ensure per-GDN slot buffers exist + are sized; (re)create COPY_DEST.
   void EnsureCheckpointSlot();
   void EnsureCheckpointSlot(SpeculativeCheckpoint& slot);
+  void EnsurePairSlots();
+  PairCheckpoint pair_ckpt_;
 
   // One MTP layer step: fusion (e', h' per branch) -> mtp.layers.0 -> pre-mixer
   // hstate out [hcH]. `out_hstate` null when only the KV needs priming.

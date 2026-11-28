@@ -1,0 +1,13 @@
+{
+  "tool": "Taylormade n22_mtp_probe",
+  "mode": "abw",
+  "hot_n": 40,
+  "mtp_hot_n": 3,
+  "steps": 24,
+  "prompt": "The capital of France is",
+  "mean_plain_ms_per_token": 173.965,
+  "mean_wave_ms_per_token": 144.634,
+  "speedup": 1.2028,
+  "accept_rate_pct": 84.615,
+  "outputs_identical": true
+}
