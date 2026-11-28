@@ -501,10 +501,21 @@ int wmain(int argc, wchar_t** argv) {
   auto run_suite = [&](const std::string& label, const ModelSpec& sp, LayerType lt,
                        const LayerWeightsRaw& raw, const std::vector<uint32_t>& exp_ids,
                        uint32_t n_hot_gpu, uint32_t n_steps, const std::string& n22_path,
-                       bool force_all_q8) {
+                       bool force_all_q8, const std::string& pack_override = "d1") {
+    // TAYLORMADE-QUANT-001: force both expert quant slots to the same format to get a
+    // pure cell without touching the core packer or any of its other callers. Only the
+    // local copy changes; the .n22 still carries sp.spec_sha256 so all cells use one spec.
+    ModelSpec pack_sp = sp;
+    if (pack_override == "allq4") {
+      pack_sp.quant_policy.hot_expert_quant = QuantType::Q4_G32;
+      pack_sp.quant_policy.cold_expert_quant = QuantType::Q4_G32;
+    } else if (pack_override == "allq3") {
+      pack_sp.quant_policy.hot_expert_quant = QuantType::Q3_G32;
+      pack_sp.quant_policy.cold_expert_quant = QuantType::Q3_G32;
+    }
     PackedLayerPackage pkg;
     double pack_rms = 0.0;
-    if (!BuildAndUploadLayer(dx, sp, lt, raw, exp_ids, n_hot_gpu, n22_path, pkg, pack_rms, err, force_all_q8)) {
+    if (!BuildAndUploadLayer(dx, pack_sp, lt, raw, exp_ids, n_hot_gpu, n22_path, pkg, pack_rms, err, force_all_q8)) {
       fprintf(stderr, "%s BuildAndUploadLayer failed: %s\n", label.c_str(), err.c_str());
       std::exit(1);
     }
@@ -627,6 +638,18 @@ int wmain(int argc, wchar_t** argv) {
             static_cast<uint32_t>(l0_exps.size() / 3u), 5, "test_data/verify/qwen38_l0.n22", false);
   run_suite("Qwen38_Real_L3_QSA_Mixed_D1B", q38_sp, LayerType::IndexedAttention, l3_raw, l3_exps,
             static_cast<uint32_t>(l3_exps.size() / 3u), 5, "test_data/verify/qwen38_l3.n22", false);
+
+  // TAYLORMADE-QUANT-001 accuracy cells. The D1 cell above is the committed 80% Q4 /
+  // 20% Q3 mixed suite; the store under test uses --cold-after 386 (75.4% / 24.6%),
+  // so the D1 accuracy figure is close but not identical. Recorded as a limitation.
+  run_suite("Qwen38_Real_L0_GDN_AllQ4", q38_sp, LayerType::LinearAttention, l0_raw, l0_exps,
+            static_cast<uint32_t>(l0_exps.size()), 5, "test_data/verify/qwen38_l0_allq4.n22", false, "allq4");
+  run_suite("Qwen38_Real_L0_GDN_AllQ3", q38_sp, LayerType::LinearAttention, l0_raw, l0_exps,
+            static_cast<uint32_t>(l0_exps.size()), 5, "test_data/verify/qwen38_l0_allq3.n22", false, "allq3");
+  run_suite("Qwen38_Real_L3_QSA_AllQ4", q38_sp, LayerType::IndexedAttention, l3_raw, l3_exps,
+            static_cast<uint32_t>(l3_exps.size()), 5, "test_data/verify/qwen38_l3_allq4.n22", false, "allq4");
+  run_suite("Qwen38_Real_L3_QSA_AllQ3", q38_sp, LayerType::IndexedAttention, l3_raw, l3_exps,
+            static_cast<uint32_t>(l3_exps.size()), 5, "test_data/verify/qwen38_l3_allq3.n22", false, "allq3");
 
   // 5. K2 / I6 3-Arm Split-Plane Benchmark (100 reps on Real Qwen3.8 Layer 0 MoE: 3 Hot VRAM + 4 Warm DDR4 Q4 + 3 Cold DDR4 Q3)
   printf("\n[M2 / K2 & I6 Split-Plane Benchmark — Qwen3.8 Layer 0 (3 GPU Q4 + 4 CPU Q4 + 3 CPU Q3, 100 reps)]\n");
@@ -973,6 +996,15 @@ int wmain(int argc, wchar_t** argv) {
   bool all_suites = gate_i1;
   for (const auto& s : suites) all_suites = all_suites && s.pass;
 
+  // TAYLORMADE-QUANT-001: pre-registered gates, computed across suites after all cells
+  // have run. Kept separate from all_m2_gates_pass: fixing that aggregate is review-2
+  // finding #4 and is not part of this measurement.
+  auto find_suite = [&](const std::string& name) -> const SuiteRes* {
+    for (const auto& s : suites) if (s.name == name) return &s;
+    return nullptr;
+  };
+  bool pre_gates_pass = true;
+
   // Write JSON report
   fs::create_directories(fs::path(out_path).parent_path());
   time_t now = time(nullptr);
@@ -1007,6 +1039,46 @@ int wmain(int argc, wchar_t** argv) {
        << ", \"pass\": " << (s.pass ? "true" : "false") << "}" << (i + 1 < suites.size() ? "," : "") << "\n";
   }
   jf << "  ],\n"
+     << "  \"pre_registered_accuracy_gates\": {\n"
+     << "    \"source\": \"m2_layer_verify.cpp:573-574 in baafa82 (2026-11-27); AG falsifier in DECISION_QUANT_QWEN38_2026-11-27.md section 6.1\",\n"
+     << "    \"barred_bands\": \"pack_real.cpp:359-378 per-quant sanity bands are not a quality gate\",\n"
+     << "    \"d1_note\": \"Mixed_D1B suites are 80/20 by index; the store under test uses --cold-after 386 (75.4/24.6)\",\n"
+     << "    \"layers\": [\n";
+  for (int li = 0; li < 2; ++li) {
+    const std::string base = li == 0 ? "Qwen38_Real_L0_GDN" : "Qwen38_Real_L3_QSA";
+    const std::string lname = li == 0 ? "L0_GDN" : "L3_QSA";
+    const SuiteRes* q4 = find_suite(base + "_AllQ4");
+    const SuiteRes* q3 = find_suite(base + "_AllQ3");
+    const SuiteRes* d1 = find_suite(base + "_Mixed_D1B");
+    const double q4_rel = q4 ? q4->max_rel_l2_free_raw : 0.0;
+    jf << "      {\"layer\": \"" << lname << "\", \"q4_free_rel_l2\": " << q4_rel
+       << ", \"q4_free_cos\": " << (q4 ? q4->min_cos_free_raw : -1.0) << ", \"cells\": [\n";
+    for (int ci = 0; ci < 3; ++ci) {
+      const char* cell = ci == 0 ? "Q4" : (ci == 1 ? "D1" : "Q3");
+      const SuiteRes* s = ci == 0 ? q4 : (ci == 1 ? d1 : q3);
+      const bool present = s != nullptr;
+      const bool m2 = present && s->max_rel_l2_dequant < 1e-4 &&
+                      s->max_rel_l2_matched_raw < 0.16 &&
+                      s->min_cos_matched_raw > 0.988 &&
+                      s->min_cos_free_raw > 0.988;
+      const bool ag = present && s->min_cos_free_raw >= 0.98 &&
+                      s->max_rel_l2_free_raw <= 2.0 * q4_rel;
+      if (!m2 || !ag) pre_gates_pass = false;
+      jf << "        {\"cell\": \"" << cell
+         << "\", \"present\": " << (present ? "true" : "false")
+         << ", \"matched_rel_l2\": " << (present ? s->max_rel_l2_matched_raw : -1.0)
+         << ", \"matched_cos\": " << (present ? s->min_cos_matched_raw : -1.0)
+         << ", \"free_rel_l2\": " << (present ? s->max_rel_l2_free_raw : -1.0)
+         << ", \"free_cos\": " << (present ? s->min_cos_free_raw : -1.0)
+         << ", \"m2_gate\": " << (m2 ? "true" : "false")
+         << ", \"ag_falsifier\": " << (ag ? "true" : "false") << "}"
+         << (ci + 1 < 3 ? "," : "") << "\n";
+    }
+    jf << "      ]}" << (li + 1 < 2 ? "," : "") << "\n";
+  }
+  jf << "    ],\n"
+     << "    \"all_pre_registered_gates_pass\": " << (pre_gates_pass ? "true" : "false") << "\n"
+     << "  },\n"
      << "  \"k2_split_plane_100rep\": {\n"
      << "    \"gpu_dense_alone_ms\": " << dense_ms << ",\n"
      << "    \"arm1_gpu_rebar_upload_ms\": " << arm1_upload_ms << ",\n"

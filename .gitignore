@@ -5,3 +5,6 @@ test_data/
 *.pdb
 *.ilk
 tokenizer/
+
+__pycache__/
+*.pyc

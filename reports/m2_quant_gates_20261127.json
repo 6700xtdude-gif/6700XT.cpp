@@ -1,0 +1,76 @@
+{
+  "tool": "Taylormade n22_m2_verify",
+  "timestamp_local": "2026-11-27T18:52:37",
+  "spec_sha256": "fecd2f05b8cac3859e74726b64683cde8029adba265557f7571b61b728dd0952",
+  "i5_preflight": {
+    "host_uptime_min": 3186.32,
+    "vram_dedicated_mib": 329.828,
+    "vram_shared_mib": 1.37891,
+    "vram_under_10800_mib": true
+  },
+  "invariant_i1_pass": true,
+  "invariant_i1_detail": "0 hardcoded model constants in src/core, src/pack, src/io, src/tools, shaders/m2_*.hlsl",
+  "vram_dedicated_mib": 329.828,
+  "vram_shared_mib": 1.37891,
+  "equivalence_suites": [
+    {"name": "Qwen38_Real_L0_GDN_Q8_Ref", "steps": 5, "min_topk_overlap": 9, "max_pack_rms_err": 0.00740967, "max_rel_l2_vs_dequant": 5.71069e-07, "min_cos_vs_dequant": 1, "max_rel_l2_matched_raw": 0.013127, "min_cos_matched_raw": 0.999914, "max_rel_l2_free_raw": 0.109362, "min_cos_free_raw": 0.994044, "pass": true},
+    {"name": "Qwen38_Real_L3_QSA_Q8_Ref", "steps": 5, "min_topk_overlap": 9, "max_pack_rms_err": 0.00721463, "max_rel_l2_vs_dequant": 4.455e-07, "min_cos_vs_dequant": 1, "max_rel_l2_matched_raw": 0.0145692, "min_cos_matched_raw": 0.999894, "max_rel_l2_free_raw": 0.0272348, "min_cos_free_raw": 0.999629, "pass": true},
+    {"name": "Synthetic_Tiny_GDN_L0_Mixed", "steps": 8, "min_topk_overlap": 4, "max_pack_rms_err": 0.17963, "max_rel_l2_vs_dequant": 5.24162e-07, "min_cos_vs_dequant": 1, "max_rel_l2_matched_raw": 0.0838924, "min_cos_matched_raw": 0.996483, "max_rel_l2_free_raw": 0.0838924, "min_cos_free_raw": 0.996483, "pass": true},
+    {"name": "Synthetic_Tiny_QSA_L1_Mixed", "steps": 8, "min_topk_overlap": 4, "max_pack_rms_err": 0.18216, "max_rel_l2_vs_dequant": 4.2563e-07, "min_cos_vs_dequant": 1, "max_rel_l2_matched_raw": 0.0737292, "min_cos_matched_raw": 0.997287, "max_rel_l2_free_raw": 0.0737292, "min_cos_free_raw": 0.997287, "pass": true},
+    {"name": "Qwen38_Real_L0_GDN_Mixed_D1B", "steps": 5, "min_topk_overlap": 9, "max_pack_rms_err": 0.201632, "max_rel_l2_vs_dequant": 5.71313e-07, "min_cos_vs_dequant": 1, "max_rel_l2_matched_raw": 0.075382, "min_cos_matched_raw": 0.997161, "max_rel_l2_free_raw": 0.11372, "min_cos_free_raw": 0.993535, "pass": true},
+    {"name": "Qwen38_Real_L3_QSA_Mixed_D1B", "steps": 5, "min_topk_overlap": 9, "max_pack_rms_err": 0.184827, "max_rel_l2_vs_dequant": 4.50621e-07, "min_cos_vs_dequant": 1, "max_rel_l2_matched_raw": 0.04909, "min_cos_matched_raw": 0.998808, "max_rel_l2_free_raw": 0.0490901, "min_cos_free_raw": 0.998808, "pass": true},
+    {"name": "Qwen38_Real_L0_GDN_AllQ4", "steps": 5, "min_topk_overlap": 9, "max_pack_rms_err": 0.102373, "max_rel_l2_vs_dequant": 5.78743e-07, "min_cos_vs_dequant": 1, "max_rel_l2_matched_raw": 0.0523673, "min_cos_matched_raw": 0.998628, "max_rel_l2_free_raw": 0.112171, "min_cos_free_raw": 0.993713, "pass": true},
+    {"name": "Qwen38_Real_L0_GDN_AllQ3", "steps": 5, "min_topk_overlap": 9, "max_pack_rms_err": 0.208412, "max_rel_l2_vs_dequant": 5.79053e-07, "min_cos_vs_dequant": 1, "max_rel_l2_matched_raw": 0.11286, "min_cos_matched_raw": 0.993636, "max_rel_l2_free_raw": 0.124591, "min_cos_free_raw": 0.992213, "pass": true},
+    {"name": "Qwen38_Real_L3_QSA_AllQ4", "steps": 5, "min_topk_overlap": 9, "max_pack_rms_err": 0.0903168, "max_rel_l2_vs_dequant": 4.53969e-07, "min_cos_vs_dequant": 1, "max_rel_l2_matched_raw": 0.0309067, "min_cos_matched_raw": 0.999522, "max_rel_l2_free_raw": 0.0309067, "min_cos_free_raw": 0.999522, "pass": true},
+    {"name": "Qwen38_Real_L3_QSA_AllQ3", "steps": 5, "min_topk_overlap": 9, "max_pack_rms_err": 0.185891, "max_rel_l2_vs_dequant": 4.49666e-07, "min_cos_vs_dequant": 1, "max_rel_l2_matched_raw": 0.0635611, "min_cos_matched_raw": 0.998015, "max_rel_l2_free_raw": 0.0635611, "min_cos_free_raw": 0.998015, "pass": true}
+  ],
+  "pre_registered_accuracy_gates": {
+    "source": "m2_layer_verify.cpp:573-574 in baafa82 (2026-11-27); AG falsifier in DECISION_QUANT_QWEN38_2026-11-27.md section 6.1",
+    "barred_bands": "pack_real.cpp:359-378 per-quant sanity bands are not a quality gate",
+    "d1_note": "Mixed_D1B suites are 80/20 by index; the store under test uses --cold-after 386 (75.4/24.6)",
+    "layers": [
+      {"layer": "L0_GDN", "q4_free_rel_l2": 0.112171, "q4_free_cos": 0.993713, "cells": [
+        {"cell": "Q4", "present": true, "matched_rel_l2": 0.0523673, "matched_cos": 0.998628, "free_rel_l2": 0.112171, "free_cos": 0.993713, "m2_gate": true, "ag_falsifier": true},
+        {"cell": "D1", "present": true, "matched_rel_l2": 0.075382, "matched_cos": 0.997161, "free_rel_l2": 0.11372, "free_cos": 0.993535, "m2_gate": true, "ag_falsifier": true},
+        {"cell": "Q3", "present": true, "matched_rel_l2": 0.11286, "matched_cos": 0.993636, "free_rel_l2": 0.124591, "free_cos": 0.992213, "m2_gate": true, "ag_falsifier": true}
+      ]},
+      {"layer": "L3_QSA", "q4_free_rel_l2": 0.0309067, "q4_free_cos": 0.999522, "cells": [
+        {"cell": "Q4", "present": true, "matched_rel_l2": 0.0309067, "matched_cos": 0.999522, "free_rel_l2": 0.0309067, "free_cos": 0.999522, "m2_gate": true, "ag_falsifier": true},
+        {"cell": "D1", "present": true, "matched_rel_l2": 0.04909, "matched_cos": 0.998808, "free_rel_l2": 0.0490901, "free_cos": 0.998808, "m2_gate": true, "ag_falsifier": true},
+        {"cell": "Q3", "present": true, "matched_rel_l2": 0.0635611, "matched_cos": 0.998015, "free_rel_l2": 0.0635611, "free_cos": 0.998015, "m2_gate": true, "ag_falsifier": false}
+      ]}
+    ],
+    "all_pre_registered_gates_pass": false
+  },
+  "k2_split_plane_100rep": {
+    "gpu_dense_alone_ms": 0.3894,
+    "arm1_gpu_rebar_upload_ms": 0.7883,
+    "arm1_gpu_moe_ms": 1.4874,
+    "arm1_total_ms": 2.6651,
+    "arm1_48l_tok_s": 7.81709,
+    "arm2_gpu_ms": 1.4596,
+    "arm2_cpu_ms": 0.898,
+    "arm2_total_ms": 2.3743,
+    "arm2_48l_tok_s": 8.77452,
+    "arm3_dense_ms": 1.2311,
+    "arm3_overlap_ms": 0.8907,
+    "arm3_combine_ms": 0.1475,
+    "arm3_total_ms": 2.3221,
+    "arm3_48l_tok_s": 8.97176,
+    "arm3_fused_ms": 2.1499,
+    "arm3_fused_48l_tok_s": 9.69037,
+    "k2_overlap_beats_gpu_rebar": true
+  },
+  "i6_concurrent_bw": {
+    "cpu_ddr4_expert_bytes": 17510400,
+    "gpu_q8_dense_bytes": 86528000,
+    "cpu_standalone_ms": 0.7208,
+    "cpu_standalone_gb_s": 24.293,
+    "gpu_standalone_gb_s": 222.209,
+    "cpu_concurrent_ms": 0.8019,
+    "concurrent_wall_ms": 1.0981,
+    "cpu_concurrent_gb_s": 21.8361,
+    "gpu_concurrent_gb_s": 86.3513
+  },
+  "all_m2_gates_pass": true
+}

@@ -25,3 +25,34 @@ tree and a freshly rebuilt binary.
   `deterministic: BIT-IDENTICAL`, `exit=0`, wall 1581.4 s.
 
 Finding #1 is closed. Findings #3, #4 and #5 remain open.
+
+## Measurement harnesses (2026-11-27)
+
+- `scripts/tm_quant_bench.py`, sha256
+  `2E5DE9B084613021F3497F174FDCB3C242A8E59A2BFFA79DA97DB35D2E0D9BCB` - starts one
+  `n22_serve` per cell, waits on `/health`, times SSE chunks, samples VRAM at 1 Hz,
+  reads token counts back from the API with one non-stream call, kills the server, and
+  writes a self-contained JSON artifact. Refuses to run if the spec hash, engine hash,
+  `globals.n22`, or layer completion bits disagree. Smoke-tested against a mock SSE
+  server (8 events, 0.143 s span); not yet run against a real store because
+  `globals.n22` did not exist at freeze time.
+- `scripts/tm_accuracy_report.py`, sha256
+  `DE169B8CD2847E28AA894337C5AFB9D7CDDE1CA7367BE698D2F39A9C8FCD2A84` - derives
+  `accuracy_summary.md` from a raw m2 JSON artifact. No hand-typed numbers.
+- `n22_m2_verify.exe` extended with four real-layer suites (AllQ4 and AllQ3 on Layer 0
+  and Layer 3) via a local `ModelSpec` copy in `run_suite`; the core packer and its other
+  callers are untouched. Raw artifact `reports/m2_quant_gates_20261127.json`, sha256
+  `C9AF68491C16A6ECC3313ABDCCE351FA5ECDA0D9FEE009FBA488CCFE5819F00F`, `exit=0`.
+  `all_m2_gates_pass` is still `true`; the new gates live in a separate object and did
+  **not** fix review 2 finding #4.
+
+## First accuracy result (`observed`, 2026-11-27)
+
+All six cells pass the committed M2 gate. The AG falsifier fails for **all-Q3 on L3_QSA**:
+free rel_L2 `0.06356` against `2 x Q4 = 0.06181`, a 2.06x ratio. Q3's cosine is fine
+(`0.99801`); the ratio is what breaks it. D1 passes both gates on both layers. Full table:
+`specs/TAYLORMADE-QUANT-001/accuracy_summary.md`.
+
+Caveat: the D1 accuracy cell is the committed 80/20 mixed suite, not the 75.4/24.6
+`--cold-after 386` store; the fixtures hold only 66 and 41 experts and run five seed-6700
+steps. This is layer-level evidence, not a full 48-layer token test.
