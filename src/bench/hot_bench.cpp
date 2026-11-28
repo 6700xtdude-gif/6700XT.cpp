@@ -184,6 +184,9 @@ int main(int argc, char** argv) {
                     "dense=%.1f ple=%.1f expert=%.1f combine=%.1f ms\n",
                     pass + 1, pi, pf.tokens, prefill_chunk, prefill_ms, pf.dense_ms, pf.ple_ms,
                     pf.expert_ms, pf.combine_ms);
+        for (const auto& kv : model.stage_ms()) {
+          std::printf("[hot_bench]   stage %-12s %.1f ms\n", kv.first.c_str(), kv.second);
+        }
       }
       for (int s = 0; s < steps; ++s) {
         const uint32_t t = Argmax(logits);

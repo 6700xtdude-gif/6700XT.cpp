@@ -18,6 +18,7 @@
 #include "serve/model.h"
 
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -118,7 +119,13 @@ class GraphModel : public IModel {
     uint32_t tokens = 0;
   };
   const PrefillProfile& prefill_profile() const { return prefill_profile_; }
-  void ResetPrefillProfile() { prefill_profile_ = PrefillProfile{}; }
+  // Per-stage GPU milliseconds inside the dense pass, only filled when
+  // TM_PROFILE_STAGES is set (timestamp queries between dispatches).
+  const std::map<std::string, double>& stage_ms() const { return stage_ms_; }
+  void ResetPrefillProfile() {
+    prefill_profile_ = PrefillProfile{};
+    stage_ms_.clear();
+  }
 
   // --- MTP draft head (Qwen4Exp 1-layer MTP; §A.1-A.3 MTP_ROLLBACK_AND_SEMANTICS) ---
   bool HasMtp() const { return has_mtp_; }
@@ -293,6 +300,7 @@ class GraphModel : public IModel {
   void EnsureBurstSlots(size_t boundaries);
   std::vector<BurstCheckpoint> burst_ckpts_;
   PrefillProfile prefill_profile_;
+  std::map<std::string, double> stage_ms_;
 
   // One MTP layer step: fusion (e', h' per branch) -> mtp.layers.0 -> pre-mixer
   // hstate out [hcH]. `out_hstate` null when only the KV needs priming.

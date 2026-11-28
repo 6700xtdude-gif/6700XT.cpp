@@ -31,6 +31,10 @@ struct Dx12Context {
   HANDLE ev = nullptr;
   uint64_t fence_val = 0;
   uint64_t ts_freq = 0;
+  // Stage-timing state (see MarkTs).
+  bool ts_on = false;
+  uint32_t ts_count = 0;
+  const char* ts_names[32] = {};
   bool rebar_supported = false;
   double reserved_mib = 0.0;
   double budget_mib = 0.0;
@@ -68,6 +72,13 @@ struct Dx12Context {
   void WaitIdleSpin();
   void SubmitAndWait();
   void QueryVram(double& dedicated_usage_mib, double& shared_usage_mib) const;
+
+  // Opt-in GPU stage timing. ts_heap/ts_rb already exist; these wire them up.
+  // Call BeginTsMarks() while a list is open, MarkTs() between dispatches, then
+  // ResolveTsMarks() after SubmitAndWait() to get per-stage milliseconds.
+  void BeginTsMarks();
+  void MarkTs(const char* name);
+  uint32_t ResolveTsMarks(const char** names, double* ms, uint32_t cap);
 };
 
 }  // namespace tmade

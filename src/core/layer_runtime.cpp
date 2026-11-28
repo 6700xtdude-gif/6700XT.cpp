@@ -16,6 +16,13 @@
 namespace tmade {
 namespace {
 
+// Stage-level GPU timing is opt-in: it adds a timestamp query per boundary and
+// is only useful in the profiling harness.
+bool StageProfileOn() {
+  static const bool on = std::getenv("TM_PROFILE_STAGES") != nullptr;
+  return on;
+}
+
 template <typename MapT>
 const auto& MustFind(const MapT& m, const std::string& k, const char* ctx) {
   auto it = m.find(k);
@@ -658,6 +665,18 @@ void TaylormadeLayerRunner::SetExpertAvailableMask(const std::vector<uint32_t>& 
 
 void TaylormadeLayerRunner::EmitDenseAndRouter(uint32_t pos) {
   uint32_t H = sp.hidden_size;
+  // Opt-in GPU stage timing (TM_PROFILE_STAGES=1). Marks are timestamp queries
+  // between dispatches; GraphModel resolves them after the dense submit.
+  const bool stage_prof = StageProfileOn();
+  if (stage_prof) {
+    dx->BeginTsMarks();
+  } else {
+    dx->ts_on = false;
+  }
+  auto mark = [&](const char* n) {
+    if (stage_prof) dx->MarkTs(n);
+  };
+  mark("hc_pre+qkv");
   EmitHcPre("attn_hyper_connection", b_hyper);
 
   if (ltype == LayerType::LinearAttention) {
@@ -666,6 +685,7 @@ void TaylormadeLayerRunner::EmitDenseAndRouter(uint32_t pos) {
     EmitGemv("linear_attn.in_proj_b.weight", b_mixed.va, b_b.va);
     EmitGemv("linear_attn.in_proj_a.weight", b_mixed.va, b_a.va);
     dx->UavBarrier(b_qkv); dx->UavBarrier(b_z); dx->UavBarrier(b_b); dx->UavBarrier(b_a);
+    mark("gdn_body");
 
     // Conv1d
     dx->list->SetPipelineState(dx->pso_gdn.Get());
@@ -711,6 +731,7 @@ void TaylormadeLayerRunner::EmitDenseAndRouter(uint32_t pos) {
     dx->list->Dispatch(sp.linear_num_value_heads, 1, 1);
     dx->UavBarrier(b_attn_out);
 
+    mark("o_proj");
     EmitGemv("linear_attn.out_proj.weight", b_attn_out.va, b_sub_out.va);
   } else {
     EmitGemv("self_attn.q_proj.weight", b_mixed.va, b_q_gate.va);
@@ -773,21 +794,26 @@ void TaylormadeLayerRunner::EmitDenseAndRouter(uint32_t pos) {
       dx->list->SetComputeRootUnorderedAccessView(15, vis_mask.va);
       dx->list->SetComputeRootUnorderedAccessView(16, b_attn_out.va);
     };
+    mark("qsa_prep");
     set_qsa(0u);
     dx->list->Dispatch(sp.num_attention_heads + sp.num_key_value_heads + sp.indexer_n_heads, 1, 1);
     dx->UavBarrier(b_qn); dx->UavBarrier(k_cache); dx->UavBarrier(idx_k_raw);
+    mark("indexer");
     set_qsa(1u);
     dx->list->Dispatch(1, 1, 1);
     dx->UavBarrier(vis_mask);
     if (!skip_qsa_gqa_) {
+      mark("qsa_attn");
       set_qsa(2u);
       dx->list->Dispatch(sp.num_attention_heads, 1, 1);
       dx->UavBarrier(b_attn_out);
     }
 
+    mark("o_proj");
     EmitGemv("self_attn.o_proj.weight", b_attn_out.va, b_sub_out.va);
   }
 
+  mark("router");
   dx->UavBarrier(b_sub_out);
   EmitHcCombine(b_hyper, b_sub_out);
   EmitHcPre("mlp_hyper_connection", b_hyper);
@@ -816,6 +842,7 @@ void TaylormadeLayerRunner::EmitDenseAndRouter(uint32_t pos) {
   dx->Transition(b_mixed, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
   dx->Transition(b_top_idx, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
   dx->Transition(b_top_w, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+  mark("end");
 }
 
 RoutingInfo TaylormadeLayerRunner::ReadRouting() {

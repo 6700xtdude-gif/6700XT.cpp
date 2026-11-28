@@ -20,6 +20,12 @@ namespace {
 
 namespace fs = std::filesystem;
 
+// Stage-level GPU timing is opt-in (same switch as layer_runtime).
+bool StageProfileOn() {
+  static const bool on = std::getenv("TM_PROFILE_STAGES") != nullptr;
+  return on;
+}
+
 #if defined(__AVX2__)
 // Horizontal sum of 8 floats (SSE3/SSE4.1 free helpers only).
 inline float Hsum256(__m256 v) {
@@ -749,6 +755,12 @@ std::vector<float> GraphModel::ForwardHidden(const std::vector<uint32_t>& ids) {
                        D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         r->EmitDenseAndRouter(pos);
         dx_.SubmitAndWait();
+      }
+      if (StageProfileOn()) {
+        const char* names[32];
+        double ms[32];
+        const uint32_t n = dx_.ResolveTsMarks(names, ms, 32);
+        for (uint32_t i = 0; i < n; ++i) stage_ms_[names[i]] += ms[i];
       }
       prefill_profile_.dense_ms += NowMs() - t_dense;
 

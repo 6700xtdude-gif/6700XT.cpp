@@ -276,6 +276,43 @@ void Dx12Context::SubmitAndWait() {
   WaitIdle();
 }
 
+void Dx12Context::BeginTsMarks() {
+  ts_on = true;
+  ts_count = 0;
+}
+
+void Dx12Context::MarkTs(const char* name) {
+  if (!ts_on || ts_count >= 32u || !list) return;
+  list->EndQuery(ts_heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, ts_count);
+  ts_names[ts_count++] = name;
+}
+
+uint32_t Dx12Context::ResolveTsMarks(const char** names, double* ms, uint32_t cap) {
+  if (!ts_on || ts_count < 2u) return 0;
+  // Resolve is a command-list operation, so it needs its own submission.
+  WaitIdle();
+  BeginList();
+  list->ResolveQueryData(ts_heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0, ts_count,
+                         ts_rb.res.Get(), 0);
+  SubmitAndWait();
+
+  uint64_t* data = nullptr;
+  D3D12_RANGE range{0, static_cast<SIZE_T>(ts_count) * sizeof(uint64_t)};
+  if (FAILED(ts_rb.res->Map(0, &range, reinterpret_cast<void**>(&data))) || !data) return 0;
+
+  uint32_t n = ts_count - 1u;
+  if (n > cap) n = cap;
+  for (uint32_t i = 0; i < n; ++i) {
+    names[i] = ts_names[i];
+    ms[i] = ts_freq ? 1000.0 * static_cast<double>(data[i + 1] - data[i]) /
+                          static_cast<double>(ts_freq)
+                    : 0.0;
+  }
+  ts_rb.res->Unmap(0, nullptr);
+  ts_count = 0;
+  return n;
+}
+
 void Dx12Context::QueryVram(double& dedicated_usage_mib, double& shared_usage_mib) const {
   DXGI_QUERY_VIDEO_MEMORY_INFO loc{}, nonloc{};
   adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &loc);

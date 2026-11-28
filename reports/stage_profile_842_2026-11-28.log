@@ -1,0 +1,14 @@
+[hot_bench] init_ms=14685 hot_n=40 hot_file="reports\m4_routing_corpus_k48_2026-11-28_hot48.txt" steps=1 passes=1 vram_mib=9792.1 shared_mib=4.0 prompts=file(1)
+[hot_bench] pass 1 prompt 0 prefill_tokens=823 chunk=0 wall_ms=316386.5 dense=255387.7 ple=19238.3 expert=41299.0 combine=157.7 ms
+[hot_bench]   stage gdn_body     2960.5 ms
+[hot_bench]   stage hc_pre+qkv   16791.9 ms
+[hot_bench]   stage indexer      112401.3 ms
+[hot_bench]   stage o_proj       9796.3 ms
+[hot_bench]   stage qsa_attn     76436.7 ms
+[hot_bench]   stage qsa_prep     50.4 ms
+[hot_bench]   stage router       23032.6 ms
+[hot_bench] pass 1: tokens=0 forwards=0 total_ms=0.0 ms_per_token=0.000 med_forward_ms=0.000
+[hot_bench] pass 1 prompt 0 text="
+
+"
+[hot_bench] wrote reports\stage_profile_842_2026-11-28.json
