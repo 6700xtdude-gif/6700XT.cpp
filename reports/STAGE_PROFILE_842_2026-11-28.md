@@ -94,4 +94,26 @@ signature change. Not worth it yet.
 Attention is now the single largest term, and the router is the third largest -
 also a `Dispatch(1,1,1)` workgroup, so the same class of fix applies.
 
-~760 words | ~3 min read
+## Router split: the dispatch really is slow, and it is not load latency
+
+`observed`. Two extra marks split the old "router" interval:
+
+| mark | total ms | per token |
+| --- | ---: | ---: |
+| router (combine + hc_pre + gate gemv) | 6,765.0 | 8.2 |
+| moe_router (top-k dispatch) | 17,135.3 | 20.8 |
+| moe_copy (6 transitions + 3 copies) | 107.5 | 0.13 |
+
+So the dispatch is 20.8 ms/token (8.3% of prefill), and the readback staging is
+noise. `m2_moe_router.hlsl` mode 0 is entirely inside `if (gtid.x == 0u)`.
+
+`hypothesis tested and rejected`: that the cost was 512 serial global loads.
+Staging the logits into groupshared in parallel while keeping the serial math in
+the original order changed the dispatch from 16.2 s to 17.2 s - no gain. The
+change was reverted; it added code for nothing.
+
+`inferred`: at 433 us per layer for 512 logits, the cost is not arithmetic
+(~20k cycles) and not bandwidth (~2 KB). A standalone microbench of the router
+dispatch is the next step if this term ever matters more than attention.
+
+~880 words | ~3 min read

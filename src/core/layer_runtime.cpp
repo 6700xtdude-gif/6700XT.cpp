@@ -820,6 +820,7 @@ void TaylormadeLayerRunner::EmitDenseAndRouter(uint32_t pos) {
 
   EmitGemv("mlp.gate.weight", b_mixed.va, b_rlogits.va);
   dx->UavBarrier(b_rlogits);
+  mark("moe_router");
   dx->list->SetPipelineState(dx->pso_moe.Get());
   uint32_t rc[8] = {0u, sp.num_experts, sp.num_experts_per_tok, sp.norm_topk_prob ? 1u : 0u,
                     H, 0u, 0u, mask_on_ ? 1u : 0u};
@@ -830,6 +831,7 @@ void TaylormadeLayerRunner::EmitDenseAndRouter(uint32_t pos) {
   dx->list->SetComputeRootUnorderedAccessView(10, b_top_w.va);
   dx->list->Dispatch(1, 1, 1);
   dx->UavBarrier(b_top_idx); dx->UavBarrier(b_top_w);
+  mark("moe_copy");
 
   dx->Transition(b_mixed, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
   dx->Transition(b_top_idx, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
