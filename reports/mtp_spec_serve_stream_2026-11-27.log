@@ -1,0 +1,30 @@
+﻿cmd: build\n22_serve.exe 8199 --graph --speculate ... ; POST stream=true max_tokens=12
+health_after: {"status":"ok","busy":false,"model":"taylormade-qwen38-flash-next","engine":"taylormade","mtp":true,"mtp_drafts":9,"mtp_accepted":3,"mtp_rate_pct":33.333333} sse_body: data: {"id":"chatcmpl-6700","object":"chat.completion.chunk","created":1795845014,"model":"taylormade-qwen38-flash-next","choices":[{"index":0,"delta":{"content":"#"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-6700","object":"chat.completion.chunk","created":1795845014,"model":"taylormade-qwen38-flash-next","choices":[{"index":0,"delta":{"content":" Role"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-6700","object":"chat.completion.chunk","created":1795845014,"model":"taylormade-qwen38-flash-next","choices":[{"index":0,"delta":{"content":"<|im_end|>"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-6700","object":"chat.completion.chunk","created":1795845014,"model":"taylormade-qwen38-flash-next","choices":[{"index":0,"delta":{"content":"\n"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-6700","object":"chat.completion.chunk","created":1795845014,"model":"taylormade-qwen38-flash-next","choices":[{"index":0,"delta":{"content":"<|im_start|>"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-6700","object":"chat.completion.chunk","created":1795845014,"model":"taylormade-qwen38-flash-next","choices":[{"index":0,"delta":{"content":"<|im_start|>"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-6700","object":"chat.completion.chunk","created":1795845014,"model":"taylormade-qwen38-flash-next","choices":[{"index":0,"delta":{"content":"<|im_end|>"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-6700","object":"chat.completion.chunk","created":1795845014,"model":"taylormade-qwen38-flash-next","choices":[{"index":0,"delta":{"content":"\n"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-6700","object":"chat.completion.chunk","created":1795845014,"model":"taylormade-qwen38-flash-next","choices":[{"index":0,"delta":{"content":"<|im_start|>"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-6700","object":"chat.completion.chunk","created":1795845014,"model":"taylormade-qwen38-flash-next","choices":[{"index":0,"delta":{"content":"<|im_start|>"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-6700","object":"chat.completion.chunk","created":1795845014,"model":"taylormade-qwen38-flash-next","choices":[{"index":0,"delta":{"content":"<|im_end|>"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-6700","object":"chat.completion.chunk","created":1795845014,"model":"taylormade-qwen38-flash-next","choices":[{"index":0,"delta":{"content":"\n"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-6700","object":"chat.completion.chunk","created":1795845014,"model":"taylormade-qwen38-flash-next","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+data: [DONE]
+
+

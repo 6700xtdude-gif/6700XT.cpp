@@ -207,6 +207,7 @@ int main(int argc, char** argv) {
   int port = 8199;
   int max_tokens_cap = 256;
   bool use_graph = false;
+  bool speculate = false;
   tmade::GraphModel::Config gc;
   for (int i = 1; i < argc; ++i) {
     if (std::strcmp(argv[i], "--max-tokens") == 0 && i + 1 < argc) {
@@ -234,6 +235,12 @@ int main(int argc, char** argv) {
       gc.require_complete = false;
     } else if (std::strcmp(argv[i], "--mtp") == 0 || std::strcmp(argv[i], "--speculative") == 0) {
       gc.enable_mtp = true;
+    } else if (std::strcmp(argv[i], "--speculate") == 0) {
+      // Experimental: verify each draft and emit it on accept. Greedy only
+      // (temperature <= 0). Slower than plain decode until the verify forward
+      // is batched; see reports/MTP_SPEC_2026-11-27.md.
+      gc.enable_mtp = true;
+      speculate = true;
     } else {
       port = std::atoi(argv[i]);
     }
@@ -267,7 +274,8 @@ int main(int argc, char** argv) {
     }
     model = graph_model.get();
     if (graph_model->HasMtp()) {
-      std::printf("[serve] MTP Draft Head loaded and active (speculative monitoring ready)\n");
+      std::printf("[serve] MTP Draft Head loaded (%s)\n",
+                  speculate ? "speculative verify on" : "draft monitoring only");
     }
   } else {
     stub_model = std::make_unique<tmade::StubModel>(pattern, tok.vocab_size(), 248044u,
@@ -394,44 +402,20 @@ int main(int argc, char** argv) {
         uint32_t req_mtp_drafts = 0;
         uint32_t req_mtp_accepted = 0;
 
+        const bool spec_on = speculate && temp <= 0.0 && graph_model && graph_model->HasMtp();
+        SamplerConfig cfg;
+        cfg.temperature = static_cast<float>(temp > 0.0 ? temp : 0.0);
+        cfg.seed = 6700;
+        SamplerConfig greedy;
+        greedy.temperature = 0.0f;
+        greedy.seed = 6700;
+
         if (stream) {
           SendHeaders(c, "200 OK", "text/event-stream; charset=utf-8");
           std::vector<uint32_t> gen_ids;
           std::string decoded_so_far;
           uint32_t gen = 0;
-          // MTP: draft the token after the one just sampled; score it against the
-          // main model's next token (true 1-step accept, with MTP prefix priming).
-          uint32_t mtp_pending = 0;
-          uint32_t mtp_pending_pos = 0;
-          bool mtp_have_pending = false;
-          for (; gen < static_cast<uint32_t>(n_gen); ++gen) {
-            auto logits = model->Logits(ids);
-            SamplerConfig cfg;
-            cfg.temperature = static_cast<float>(temp > 0.0 ? temp : 0.0);
-            cfg.seed = 6700;
-            uint32_t t = sampler.Pick(logits, cfg);
-            if (t == model->EosId()) break;
-
-            if (graph_model && graph_model->HasMtp() && mtp_have_pending &&
-                ids.size() == mtp_pending_pos) {
-              mtp_drafts_total.fetch_add(1, std::memory_order_relaxed);
-              if (mtp_pending == t) mtp_drafts_accepted.fetch_add(1, std::memory_order_relaxed);
-              mtp_have_pending = false;
-            }
-
-            ids.push_back(t);
-            gen_ids.push_back(t);
-
-            if (graph_model && graph_model->HasMtp()) {
-              const auto& last_h = graph_model->LastHstate();
-              if (!last_h.empty()) {
-                const uint32_t dpos = static_cast<uint32_t>(ids.size()) - 1;
-                mtp_pending = graph_model->DraftToken(last_h, t, dpos);
-                mtp_pending_pos = static_cast<uint32_t>(ids.size());
-                mtp_have_pending = true;
-              }
-            }
-
+          auto emit_delta = [&]() {
             std::string full = tok.Decode(gen_ids);
             size_t boundary = Utf8CompleteLength(full);
             std::string delta;
@@ -439,13 +423,89 @@ int main(int argc, char** argv) {
               delta = full.substr(decoded_so_far.size(), boundary - decoded_so_far.size());
               decoded_so_far = full.substr(0, boundary);
             }
-
             std::string chunk =
                 "data: {\"id\":\"" + id + "\",\"object\":\"chat.completion.chunk\",\"created\":" +
                 std::to_string(created) + ",\"model\":\"" + model_name +
                 "\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"" + JsonEscape(delta) +
                 "\"},\"finish_reason\":null}]}\n\n";
             SendAll(c, chunk);
+          };
+
+          if (spec_on) {
+            // Speculative: draft d for the next position, verify it against main's
+            // token, emit d on accept. Rejected drafts never enter the model.
+            std::vector<float> logits = model->Logits(ids);
+            while (gen < static_cast<uint32_t>(n_gen)) {
+              uint32_t t = sampler.Pick(logits, cfg);
+              if (t == model->EosId()) break;
+              const uint32_t pos = static_cast<uint32_t>(ids.size());
+              uint32_t d = 0;
+              bool have_draft = false;
+              if (gen + 1 < static_cast<uint32_t>(n_gen)) {
+                const auto& last_h = graph_model->LastHstate();
+                if (!last_h.empty()) {
+                  d = graph_model->DraftToken(last_h, t, pos);
+                  have_draft = true;
+                }
+              }
+              ids.push_back(t);
+              gen_ids.push_back(t);
+              ++gen;
+              emit_delta();
+              if (gen >= static_cast<uint32_t>(n_gen)) break;
+
+              logits = model->Logits(ids);  // processes t
+              if (have_draft) {
+                ++req_mtp_drafts;
+                mtp_drafts_total.fetch_add(1, std::memory_order_relaxed);
+                if (sampler.Pick(logits, greedy) == d) {
+                  ++req_mtp_accepted;
+                  mtp_drafts_accepted.fetch_add(1, std::memory_order_relaxed);
+                  ids.push_back(d);
+                  gen_ids.push_back(d);
+                  ++gen;
+                  emit_delta();
+                  if (gen >= static_cast<uint32_t>(n_gen)) break;
+                  logits = model->Logits(ids);  // processes d, carries bonus logits
+                }
+              }
+            }
+          } else {
+            // Monitoring only: draft the token after the one just sampled; score it
+            // against the main model's next token (true 1-step accept).
+            uint32_t mtp_pending = 0;
+            uint32_t mtp_pending_pos = 0;
+            bool mtp_have_pending = false;
+            for (; gen < static_cast<uint32_t>(n_gen); ++gen) {
+              auto logits = model->Logits(ids);
+              uint32_t t = sampler.Pick(logits, cfg);
+              if (t == model->EosId()) break;
+
+              if (graph_model && graph_model->HasMtp() && mtp_have_pending &&
+                  ids.size() == mtp_pending_pos) {
+                ++req_mtp_drafts;
+                mtp_drafts_total.fetch_add(1, std::memory_order_relaxed);
+                if (mtp_pending == t) {
+                  ++req_mtp_accepted;
+                  mtp_drafts_accepted.fetch_add(1, std::memory_order_relaxed);
+                }
+                mtp_have_pending = false;
+              }
+
+              ids.push_back(t);
+              gen_ids.push_back(t);
+
+              if (graph_model && graph_model->HasMtp()) {
+                const auto& last_h = graph_model->LastHstate();
+                if (!last_h.empty()) {
+                  const uint32_t dpos = static_cast<uint32_t>(ids.size()) - 1;
+                  mtp_pending = graph_model->DraftToken(last_h, t, dpos);
+                  mtp_pending_pos = static_cast<uint32_t>(ids.size());
+                  mtp_have_pending = true;
+                }
+              }
+              emit_delta();
+            }
           }
           {
             std::string full = tok.Decode(gen_ids);
@@ -469,38 +529,73 @@ int main(int argc, char** argv) {
           std::vector<uint32_t> gen_ids;
           const size_t prompt_len = ids.size();
           uint32_t gen = 0;
-          uint32_t mtp_pending = 0;
-          uint32_t mtp_pending_pos = 0;
-          bool mtp_have_pending = false;
-          for (; gen < static_cast<uint32_t>(n_gen); ++gen) {
-            auto logits = model->Logits(ids);
-            SamplerConfig cfg;
-            cfg.temperature = static_cast<float>(temp > 0.0 ? temp : 0.0);
-            cfg.seed = 6700;
-            uint32_t t = sampler.Pick(logits, cfg);
-            if (t == model->EosId()) break;
 
-            if (graph_model && graph_model->HasMtp() && mtp_have_pending &&
-                ids.size() == mtp_pending_pos) {
-              ++req_mtp_drafts;
-              mtp_drafts_total.fetch_add(1, std::memory_order_relaxed);
-              if (mtp_pending == t) {
-                ++req_mtp_accepted;
-                mtp_drafts_accepted.fetch_add(1, std::memory_order_relaxed);
+          if (spec_on) {
+            std::vector<float> logits = model->Logits(ids);
+            while (gen < static_cast<uint32_t>(n_gen)) {
+              uint32_t t = sampler.Pick(logits, cfg);
+              if (t == model->EosId()) break;
+              const uint32_t pos = static_cast<uint32_t>(ids.size());
+              uint32_t d = 0;
+              bool have_draft = false;
+              if (gen + 1 < static_cast<uint32_t>(n_gen)) {
+                const auto& last_h = graph_model->LastHstate();
+                if (!last_h.empty()) {
+                  d = graph_model->DraftToken(last_h, t, pos);
+                  have_draft = true;
+                }
               }
-              mtp_have_pending = false;
+              ids.push_back(t);
+              gen_ids.push_back(t);
+              ++gen;
+              if (gen >= static_cast<uint32_t>(n_gen)) break;
+
+              logits = model->Logits(ids);  // processes t
+              if (have_draft) {
+                ++req_mtp_drafts;
+                mtp_drafts_total.fetch_add(1, std::memory_order_relaxed);
+                if (sampler.Pick(logits, greedy) == d) {
+                  ++req_mtp_accepted;
+                  mtp_drafts_accepted.fetch_add(1, std::memory_order_relaxed);
+                  ids.push_back(d);
+                  gen_ids.push_back(d);
+                  ++gen;
+                  if (gen >= static_cast<uint32_t>(n_gen)) break;
+                  logits = model->Logits(ids);  // processes d, carries bonus logits
+                }
+              }
             }
+          } else {
+            uint32_t mtp_pending = 0;
+            uint32_t mtp_pending_pos = 0;
+            bool mtp_have_pending = false;
+            for (; gen < static_cast<uint32_t>(n_gen); ++gen) {
+              auto logits = model->Logits(ids);
+              uint32_t t = sampler.Pick(logits, cfg);
+              if (t == model->EosId()) break;
 
-            ids.push_back(t);
-            gen_ids.push_back(t);
+              if (graph_model && graph_model->HasMtp() && mtp_have_pending &&
+                  ids.size() == mtp_pending_pos) {
+                ++req_mtp_drafts;
+                mtp_drafts_total.fetch_add(1, std::memory_order_relaxed);
+                if (mtp_pending == t) {
+                  ++req_mtp_accepted;
+                  mtp_drafts_accepted.fetch_add(1, std::memory_order_relaxed);
+                }
+                mtp_have_pending = false;
+              }
 
-            if (graph_model && graph_model->HasMtp()) {
-              const auto& last_h = graph_model->LastHstate();
-              if (!last_h.empty()) {
-                const uint32_t dpos = static_cast<uint32_t>(ids.size()) - 1;
-                mtp_pending = graph_model->DraftToken(last_h, t, dpos);
-                mtp_pending_pos = static_cast<uint32_t>(ids.size());
-                mtp_have_pending = true;
+              ids.push_back(t);
+              gen_ids.push_back(t);
+
+              if (graph_model && graph_model->HasMtp()) {
+                const auto& last_h = graph_model->LastHstate();
+                if (!last_h.empty()) {
+                  const uint32_t dpos = static_cast<uint32_t>(ids.size()) - 1;
+                  mtp_pending = graph_model->DraftToken(last_h, t, dpos);
+                  mtp_pending_pos = static_cast<uint32_t>(ids.size());
+                  mtp_have_pending = true;
+                }
               }
             }
           }

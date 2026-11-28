@@ -1,18 +1,30 @@
-// n22_mtp_probe - 1-prompt falsification probe for the MTP draft head.
+// n22_mtp_probe - MTP draft head correctness + speculative-decode A/B.
 //
-// Spec: brief_mtp_draft.md + reports/MTP_ROLLBACK_AND_SEMANTICS_2026-11-27.md
-//   §A.1-A.3 (fusion math, per-branch sum, own QSA KV, full-prefix, MTP mixer).
+// Spec: reports/MTP_ROLLBACK_AND_SEMANTICS_2026-11-27.md §A.1-A.3
+//   (fusion math, per-branch sum, own QSA KV, full-prefix priming, MTP mixer).
 //
-// Initializes GraphModel from the certified store with enable_mtp = true,
-// max_layers = 48, then greedy-decodes `steps` tokens (default 8, temperature=0).
-// The first DraftToken call primes mtp.layers.0 over the prompt (Part A.3), so
-// acceptance is measured with the draft's own prefix KV populated. At step s the
-// main model samples token s+1 and it is scored against the draft issued at s.
+// Initializes GraphModel from the certified store with enable_mtp = true and
+// max_layers = 48, then runs two greedy decodes (temperature 0) from one prompt:
 //
-//   n22_mtp_probe [store_dir] [spec_path] [ple_path] [tokenizer_dir] [prompt] [steps]
+//   plain : t -> Logits -> argmax, one main forward per token
+//   spec  : draft d for x_{L+1} from (h_{L-1}, x_L); run main on x_L; accept d
+//           iff argmax(Logits) == d, then run main on d; otherwise carry the
+//           logits and drop d. Rejected drafts are never fed to the model, so no
+//           rollback is needed in this one-token scheme.
+//
+// Output must be token-identical between modes (greedy, deterministic). The
+// numbers decide whether verify pays: in a strictly sequential engine a verify
+// forward costs the same as a plain decode forward.
+//
+//   n22_mtp_probe [store_dir] [spec_path] [ple_path] [tokenizer_dir] [prompt]
+//                 [steps] [mode=ab|plain|spec] [out_json]
+//
+// Exit 0 on success, 3 if spec output diverges from plain.
 
 #include "core/tokenizer.h"
 #include "serve/graph_model.h"
+
+#include <windows.h>
 
 #include <algorithm>
 #include <chrono>
@@ -36,6 +48,102 @@ double MsSince(std::chrono::steady_clock::time_point t0) {
       .count();
 }
 
+struct RunResult {
+  std::vector<uint32_t> gen;
+  double decode_ms = 0.0;  // main forwards only
+  double draft_ms = 0.0;   // MTP draft passes only
+  int forwards = 0;
+  int drafted = 0;
+  int accepted = 0;
+  std::vector<double> forward_ms;  // per main forward, for a median
+};
+
+double Median(std::vector<double> v) {
+  if (v.empty()) return 0.0;
+  std::sort(v.begin(), v.end());
+  return v[v.size() / 2];
+}
+
+// Plain greedy decode. The prefill forward is not timed; `steps - 1` decode
+// forwards produce `steps` tokens.
+RunResult RunPlain(tmade::GraphModel& model, const std::vector<uint32_t>& prompt, int steps) {
+  RunResult r;
+  model.ResetState();
+  std::vector<uint32_t> ids = prompt;
+  std::vector<float> logits = model.Logits(ids);  // prefill, untimed
+  for (int s = 0; s < steps; ++s) {
+    const uint32_t t = Argmax(logits);
+    r.gen.push_back(t);
+    ids.push_back(t);
+    if (s + 1 == steps) break;
+    const auto t0 = std::chrono::steady_clock::now();
+    logits = model.Logits(ids);
+    const double ms = MsSince(t0);
+    r.decode_ms += ms;
+    r.forward_ms.push_back(ms);
+    ++r.forwards;
+  }
+  return r;
+}
+
+// Speculative decode with one MTP draft per verify. The prefill and the MTP
+// prefix priming (part of the first DraftToken call) are inside the timed draft
+// pass only where they occur; priming is reported by the caller.
+RunResult RunSpec(tmade::GraphModel& model, const std::vector<uint32_t>& prompt, int steps) {
+  RunResult r;
+  model.ResetState();
+  std::vector<uint32_t> ids = prompt;
+  std::vector<float> logits = model.Logits(ids);  // prefill, untimed
+
+  while (static_cast<int>(r.gen.size()) < steps) {
+    const uint32_t t = Argmax(logits);
+    const uint32_t pos = static_cast<uint32_t>(ids.size());
+    const std::vector<float> h = model.LastHstate();
+
+    const auto d0 = std::chrono::steady_clock::now();
+    const uint32_t d = model.DraftToken(h, t, pos);
+    r.draft_ms += MsSince(d0);
+
+    ids.push_back(t);
+    r.gen.push_back(t);
+    if (static_cast<int>(r.gen.size()) >= steps) break;
+
+    // Verify the draft against main's token at the drafted position.
+    const auto v0 = std::chrono::steady_clock::now();
+    std::vector<float> lg = model.Logits(ids);
+    const double vms = MsSince(v0);
+    r.decode_ms += vms;
+    r.forward_ms.push_back(vms);
+    ++r.forwards;
+    ++r.drafted;
+
+    if (Argmax(lg) == d) {
+      ++r.accepted;
+      ids.push_back(d);
+      r.gen.push_back(d);
+      if (static_cast<int>(r.gen.size()) >= steps) break;
+      const auto a0 = std::chrono::steady_clock::now();
+      logits = model.Logits(ids);
+      const double ams = MsSince(a0);
+      r.decode_ms += ams;
+      r.forward_ms.push_back(ams);
+      ++r.forwards;
+    } else {
+      logits = lg;  // rejected d never enters the model; carry logits forward
+    }
+  }
+  return r;
+}
+
+void PrintRun(const char* name, const RunResult& r) {
+  const double total = r.decode_ms + r.draft_ms;
+  const double per_tok = r.gen.size() ? total / static_cast<double>(r.gen.size()) : 0.0;
+  std::printf("[mtp_probe] %s tokens=%zu forwards=%d decode_ms=%.3f draft_ms=%.3f "
+              "total_ms=%.3f ms_per_token=%.3f med_forward_ms=%.3f accepted=%d drafted=%d\n",
+              name, r.gen.size(), r.forwards, r.decode_ms, r.draft_ms, total, per_tok,
+              Median(r.forward_ms), r.accepted, r.drafted);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -52,11 +160,11 @@ int main(int argc, char** argv) {
   }
 
   std::string prompt = "The capital of France is";
-  if (argc > 5) {
-    prompt = argv[5];
-  }
+  if (argc > 5) prompt = argv[5];
+  const int steps = (argc > 6) ? std::max(2, std::atoi(argv[6])) : 16;
+  std::string mode = (argc > 7) ? argv[7] : "ab";
+  const std::string out_json = (argc > 8) ? argv[8] : "";
 
-  // Tokenizer (built by scripts/fetch_tokenizer.py + scripts/build_tokenizer_txt.py).
   tmade::Tokenizer tok;
   {
     std::string terr;
@@ -71,8 +179,8 @@ int main(int argc, char** argv) {
   cfg.spec_path = spec_path;
   cfg.ple_path = ple_path;
   cfg.max_layers = 48;
-  cfg.enable_mtp = true;             // load mtp_globals.n22 + mtp_layer0.n22
-  cfg.mtp_store_dir.clear();         // defaults to store_dir
+  cfg.enable_mtp = true;      // load mtp_globals.n22 + mtp_layer0.n22
+  cfg.mtp_store_dir.clear();  // defaults to store_dir
   cfg.mtp_hot_experts = 3;
 
   tmade::GraphModel model;
@@ -82,70 +190,125 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "[mtp_probe] GraphModel::Init failed: %s\n", err.c_str());
     return 1;
   }
-  std::printf("[mtp_probe] init_ms=%.3f has_mtp=%d max_layers=48 store=%s\n", MsSince(t_init0),
+  const double init_ms = MsSince(t_init0);
+  std::printf("[mtp_probe] init_ms=%.3f has_mtp=%d max_layers=48 store=%s\n", init_ms,
               model.HasMtp() ? 1 : 0, store_dir.c_str());
   if (!model.HasMtp()) {
     std::fprintf(stderr, "[mtp_probe] MTP draft head not available\n");
     return 1;
   }
 
-  // ---- Prompt -> token ids --------------------------------------------------
-  std::vector<uint32_t> ids = tok.Encode(prompt);
-  if (ids.empty()) {
+  std::vector<uint32_t> prompt_ids = tok.Encode(prompt);
+  if (prompt_ids.empty()) {
     std::fprintf(stderr, "[mtp_probe] prompt tokenised to nothing (tokenizer missing?)\n");
     return 1;
   }
-  const uint32_t prompt_len = static_cast<uint32_t>(ids.size());
-  const int steps = (argc > 6) ? std::max(1, std::atoi(argv[6])) : 8;
-  std::printf("[mtp_probe] prompt=\"%s\" prompt_len=%u steps=%d\n", prompt.c_str(), prompt_len,
-              steps);
+  std::printf("[mtp_probe] prompt=\"%s\" prompt_len=%zu steps=%d mode=%s\n", prompt.c_str(),
+              prompt_ids.size(), steps, mode.c_str());
 
-  // ---- Greedy decode; MTP drafts the token after each sampled token. --------
-  // The draft head primes mtp.layers.0 over the prefix on first use (Part A.3),
-  // so this measures acceptance with real MTP attention history, not an empty
-  // KV cache. A draft issued at step s is scored against main's token at s+1.
-  uint32_t pending = 0;
-  bool have_pending = false;
-  uint32_t drafted = 0, accepted = 0;
-  double main_ms_total = 0.0, draft_ms_total = 0.0;
-  std::vector<uint32_t> gen;
+  RunResult plain, spec;
 
-  for (int s = 0; s < steps; ++s) {
-    const auto t0 = std::chrono::steady_clock::now();
-    std::vector<float> logits = model.Logits(ids);
-    const double main_ms = MsSince(t0);
-    const uint32_t t = Argmax(logits);
-
-    std::string verdict = "n/a";
-    if (have_pending) {
-      ++drafted;
-      const bool ok = (pending == t);
-      if (ok) ++accepted;
-      verdict = ok ? "ACCEPT" : "reject";
-      std::printf("[mtp_probe] step %d: draft=%u target=%u %s (draft_pos=%u main_ms=%.3f)\n", s,
-                  pending, t, verdict.c_str(), static_cast<uint32_t>(ids.size() - 1), main_ms);
-    } else {
-      std::printf("[mtp_probe] step %d: target=%u (no prior draft) main_ms=%.3f\n", s, t, main_ms);
-    }
-
-    const std::vector<float> h = model.LastHstate();
-    ids.push_back(t);
-    gen.push_back(t);
-
-    const auto d0 = std::chrono::steady_clock::now();
-    pending = model.DraftToken(h, t, static_cast<uint32_t>(ids.size()) - 1);
-    draft_ms_total += MsSince(d0);
-    have_pending = true;
-    main_ms_total += main_ms;
+  // abx: warm-up, then plain/spec twice each so page-cache and clock warm-up
+  // bias is visible instead of being mistaken for a speedup.
+  if (mode == "abx") {
+    const RunResult warm = RunPlain(model, prompt_ids, steps);  // discarded
+    (void)warm;
+    const RunResult p1 = RunPlain(model, prompt_ids, steps);
+    const RunResult s1 = RunSpec(model, prompt_ids, steps);
+    const RunResult p2 = RunPlain(model, prompt_ids, steps);
+    const RunResult s2 = RunSpec(model, prompt_ids, steps);
+    PrintRun("plain.1", p1);
+    PrintRun("spec.1 ", s1);
+    PrintRun("plain.2", p2);
+    PrintRun("spec.2 ", s2);
+    auto per_token = [](const RunResult& r) {
+      return r.gen.empty() ? 0.0 : (r.decode_ms + r.draft_ms) / static_cast<double>(r.gen.size());
+    };
+    const double plain_mean = 0.5 * (per_token(p1) + per_token(p2));
+    const double spec_mean = 0.5 * (per_token(s1) + per_token(s2));
+    const bool identical = (p1.gen == p2.gen) && (p1.gen == s1.gen) && (p1.gen == s2.gen);
+    std::printf("[mtp_probe] SUMMARY mean_plain_ms_per_token=%.3f mean_spec_ms_per_token=%.3f "
+                "speedup=%.4f accept_rate_pct=%.2f outputs_identical=%s\n",
+                plain_mean, spec_mean, spec_mean > 0.0 ? plain_mean / spec_mean : 0.0,
+                s1.drafted > 0 ? 100.0 * s1.accepted / s1.drafted : 0.0,
+                identical ? "true" : "false");
+    std::printf("[mtp_probe] spec_text=\"%s\"\n", tok.Decode(s1.gen).c_str());
+    return identical ? 0 : 3;
   }
 
-  std::printf("[mtp_probe] generated_ids:");
-  for (uint32_t id : gen) std::printf(" %u", id);
-  std::printf("\n[mtp_probe] generated_text=\"%s\"\n", tok.Decode(gen).c_str());
-  const double rate = drafted > 0 ? 100.0 * static_cast<double>(accepted) / drafted : 0.0;
-  std::printf("[mtp_probe] SUMMARY accepted=%u drafted=%u accept_rate_pct=%.2f "
-              "mtp_prefilled=%u main_ms=%.3f draft_ms=%.3f\n",
-              accepted, drafted, rate, model.MtpPrefilledPositions(), main_ms_total,
-              draft_ms_total);
-  return 0;
+  const bool do_plain = (mode == "ab" || mode == "plain" || mode == "ba");
+  const bool do_spec = (mode == "ab" || mode == "spec" || mode == "ba");
+  const bool spec_first = (mode == "ba");
+
+  if (do_spec && spec_first) {
+    spec = RunSpec(model, prompt_ids, steps);
+    PrintRun("spec ", spec);
+    std::printf("[mtp_probe] spec_text=\"%s\"\n", tok.Decode(spec.gen).c_str());
+    std::printf("[mtp_probe] spec_mtp_prefilled=%u\n", model.MtpPrefilledPositions());
+  }
+  if (do_plain) {
+    plain = RunPlain(model, prompt_ids, steps);
+    PrintRun("plain", plain);
+    std::printf("[mtp_probe] plain_text=\"%s\"\n", tok.Decode(plain.gen).c_str());
+  }
+  if (do_spec && !spec_first) {
+    spec = RunSpec(model, prompt_ids, steps);
+    PrintRun("spec ", spec);
+    std::printf("[mtp_probe] spec_text=\"%s\"\n", tok.Decode(spec.gen).c_str());
+    std::printf("[mtp_probe] spec_mtp_prefilled=%u\n", model.MtpPrefilledPositions());
+  }
+
+  bool identical = true;
+  if (do_plain && do_spec) {
+    identical = (plain.gen == spec.gen);
+    std::printf("[mtp_probe] outputs_identical=%s\n", identical ? "true" : "false");
+    if (!identical) {
+      std::printf("[mtp_probe] plain_ids:");
+      for (uint32_t id : plain.gen) std::printf(" %u", id);
+      std::printf("\n[mtp_probe] spec_ids:");
+      for (uint32_t id : spec.gen) std::printf(" %u", id);
+      std::printf("\n");
+    }
+  }
+
+  const double rate =
+      spec.drafted > 0 ? 100.0 * static_cast<double>(spec.accepted) / spec.drafted : 0.0;
+  std::printf("[mtp_probe] SUMMARY accept_rate_pct=%.2f plain_ms_per_token=%.3f "
+              "spec_ms_per_token=%.3f speedup=%.4f\n",
+              rate,
+              plain.gen.empty() ? 0.0 : (plain.decode_ms + plain.draft_ms) / plain.gen.size(),
+              spec.gen.empty() ? 0.0 : (spec.decode_ms + spec.draft_ms) / spec.gen.size(),
+              spec.gen.empty() || (spec.decode_ms + spec.draft_ms) <= 0.0
+                  ? 0.0
+                  : (plain.decode_ms + plain.draft_ms) / plain.gen.size() /
+                        ((spec.decode_ms + spec.draft_ms) / spec.gen.size()));
+
+  if (!out_json.empty()) {
+    FILE* f = std::fopen(out_json.c_str(), "wb");
+    if (f) {
+      std::fprintf(f, "{\n  \"tool\": \"Taylormade n22_mtp_probe\",\n");
+      std::fprintf(f, "  \"prompt\": \"%s\",\n  \"prompt_len\": %zu,\n  \"steps\": %d,\n",
+                   prompt.c_str(), prompt_ids.size(), steps);
+      std::fprintf(f, "  \"init_ms\": %.3f,\n  \"mode\": \"%s\",\n", init_ms, mode.c_str());
+      std::fprintf(f,
+                   "  \"plain\": {\"tokens\": %zu, \"forwards\": %d, \"decode_ms\": %.3f, "
+                   "\"draft_ms\": %.3f, \"ms_per_token\": %.3f},\n",
+                   plain.gen.size(), plain.forwards, plain.decode_ms, plain.draft_ms,
+                   plain.gen.empty() ? 0.0
+                                     : (plain.decode_ms + plain.draft_ms) / plain.gen.size());
+      std::fprintf(f,
+                   "  \"spec\": {\"tokens\": %zu, \"forwards\": %d, \"decode_ms\": %.3f, "
+                   "\"draft_ms\": %.3f, \"ms_per_token\": %.3f, \"drafted\": %d, "
+                   "\"accepted\": %d, \"accept_rate_pct\": %.3f},\n",
+                   spec.gen.size(), spec.forwards, spec.decode_ms, spec.draft_ms,
+                   spec.gen.empty() ? 0.0 : (spec.decode_ms + spec.draft_ms) / spec.gen.size(),
+                   spec.drafted, spec.accepted, rate);
+      std::fprintf(f, "  \"outputs_identical\": %s\n}\n", identical ? "true" : "false");
+      std::fclose(f);
+      std::printf("[mtp_probe] wrote %s\n", out_json.c_str());
+    } else {
+      std::fprintf(stderr, "[mtp_probe] could not write %s\n", out_json.c_str());
+    }
+  }
+  return identical ? 0 : 3;
 }
