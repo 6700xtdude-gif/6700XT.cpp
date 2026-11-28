@@ -64,21 +64,57 @@ per-branch fc_hidden 2560×2560) entirely in scalar C++ loops, which is why it c
 ~48 ms. The experts cost 16 ms because there are only ten of them; moving them to
 VRAM cannot matter, which is exactly what the four-config table shows.
 
-## 4. Conclusion and next lever
+## 4. AVX2 fusion (implemented, measured)
+
+Approved as groundwork: the fusion and MTP mixer now use AVX2 FMA. The hidden
+projection reads each `fc_hidden` row once and feeds all four branches from that
+load; the scalar loops remain as the fallback for non-AVX2 builds and `hc != 4`.
+Nothing outside the draft head changed (main-model math untouched).
+
+`n22_mtp_probe abx`, k=40, MTP hot 3, same prompt:
+
+| stage | before ms (26 drafts) | after ms (26 drafts) | speedup |
+| --- | ---: | ---: | ---: |
+| fusion | 1,242.0 | 115.7 | 10.7x |
+| final mixer | 121.1 | 25.2 | 4.8x |
+| mtp.layers.0 | 423.6 | 746.7 | (variance, see note) |
+| lm_head + readback | 221.9 | 160.7 | 1.4x |
+| **draft per call, steady state** | **76.2** | **25.1** | **3.0x** |
+
+- Steady state is the second spec pass (no prefix priming): 990.3 ms / 13 drafts
+  before, 326.5 ms / 13 after.
+- Speculative speedup: **0.758x → 0.874x** (mean of both passes; the first pass
+  carries 457 ms of one-time priming). Excluding priming the overhead is
+  +9% per token, i.e. ~0.92x.
+- Acceptance stays 84.6% (11/13), generated text identical, and the server
+  reports the same 15 drafts / 8 accepts on its smoke prompt. FMA changes draft
+  logits at the last bit; it did not move a decision on these samples.
+- `mtp.layers.0` shows 423.6 → 746.7 ms, which is run-to-run variance in the
+  expert wait (different page-cache state), not a regression from this change:
+  the steady-state draft total fell by 3x, which it could not do if the layer
+  had really doubled.
+- `observed` `reports/mtp_avx2_fusion_2026-11-28.log`,
+  `reports/mtp_abx_avx2.json`, `reports/mtp_avx2_serve_smoke_2026-11-28.log`.
+
+Remaining draft budget per call (~25 ms): layer ~14 ms, lm_head ~6 ms, fusion
+~4.5 ms, mixer ~1 ms. Speculation is still a net loss, but the draft tax is now
+small enough that a batched verify would flip it with far less headroom.
+
+## 5. Conclusion and next lever
 
 - Ranking MTP experts: **closed** as a lever. Keep the MTP layer at the default 3;
   the extra 72 MiB buys nothing.
-- The draft is CPU-fusion-bound. Vectorising the two fusion projections (AVX2 FMA,
-  sharing each weight row across the four branches) targets the 62% directly.
-  Rough estimate: 47.8 ms → single-digit ms, draft ~77 ms → ~35 ms, speculation
-  0.79x → ~0.9x. `hypothesis`, not measured.
-- Even at 0.9x, sequential verify still loses. The fusion work is only worth it if
-  the verify path later becomes batched; otherwise it is a ~35 ms/token tax with no
-  offset.
-- The real unlock remains a batched/wavefront verify. Residency is banked at
-  1.67x; speculation stays experimental.
+- AVX2 fusion: **done**. Fusion 10.7x, mixer 4.8x, steady-state draft 76.2 →
+  25.1 ms (3.0x), speculation 0.758x → 0.874x. Measured, not projected.
+- The draft is no longer the dominant term. Remaining per call: layer ~14 ms,
+  lm_head ~6 ms, fusion ~4.5 ms, mixer ~1 ms. Cutting those further has less
+  headroom than the fusion did.
+- Sequential verify still loses (~0.87x overall, ~0.92x steady state). That is
+  expected: one forward per token is structural. The groundwork is banked; the
+  unlock remains a batched/wavefront verify. Residency stays the real win at
+  1.67x.
 
-## 5. Artifact note
+## 6. Artifact note
 
 `n22_routing_hist` and `n22_mtp_probe` were writing Windows paths and prompt text
 into JSON without escaping, so those files are readable but not strict JSON. The
@@ -87,4 +123,4 @@ histogram JSONs keep their original (invalid-but-legible) form and are not
 re-interpreted; every number quoted in the reports also appears in the matching
 `.log` file.
 
-`~430 words | ~2 min read`
+`~650 words | ~3 min read`

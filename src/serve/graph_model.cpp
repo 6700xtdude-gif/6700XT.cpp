@@ -11,10 +11,38 @@
 #include <filesystem>
 #include <random>
 
+#if defined(__AVX2__)
+#include <immintrin.h>
+#endif
+
 namespace tmade {
 namespace {
 
 namespace fs = std::filesystem;
+
+#if defined(__AVX2__)
+// Horizontal sum of 8 floats (SSE3/SSE4.1 free helpers only).
+inline float Hsum256(__m256 v) {
+  __m128 lo = _mm256_castps256_ps128(v);
+  __m128 hi = _mm256_extractf128_ps(v, 1);
+  lo = _mm_add_ps(lo, hi);
+  __m128 t = _mm_add_ps(lo, _mm_movehl_ps(lo, lo));
+  t = _mm_add_ss(t, _mm_shuffle_ps(t, t, 1));
+  return _mm_cvtss_f32(t);
+}
+
+// dot(a, b, n) with AVX2 FMA, tail handled scalar.
+inline float DotAvx2(const float* a, const float* b, uint32_t n) {
+  __m256 acc = _mm256_setzero_ps();
+  uint32_t i = 0;
+  for (; i + 8 <= n; i += 8) {
+    acc = _mm256_fmadd_ps(_mm256_loadu_ps(a + i), _mm256_loadu_ps(b + i), acc);
+  }
+  float s = Hsum256(acc);
+  for (; i < n; ++i) s += a[i] * b[i];
+  return s;
+}
+#endif
 
 double NowMs() {
   using clock = std::chrono::steady_clock;
@@ -860,12 +888,19 @@ bool GraphModel::MtpStep(const std::vector<float>& last_hstate, uint32_t next_to
   RmsNorm(e, H, mtp_pre_fc_norm_embedding_.data(), eps, e_norm.data());
   // e' = e_n @ fc_embedding^T   [H] (fc_embedding [H,H] row-major [out,in])
   std::vector<float> e_proj(H, 0.0f);
+#if defined(__AVX2__)
+  for (uint32_t o = 0; o < H; ++o) {
+    const float* row = mtp_fc_embedding_.data() + static_cast<size_t>(o) * H;
+    e_proj[o] = DotAvx2(e_norm.data(), row, H);
+  }
+#else
   for (uint32_t o = 0; o < H; ++o) {
     const float* row = mtp_fc_embedding_.data() + static_cast<size_t>(o) * H;
     float acc = 0.0f;
     for (uint32_t i = 0; i < H; ++i) acc += e_norm[i] * row[i];
     e_proj[o] = acc;
   }
+#endif
 
   // h_n = RMSNorm(h ; pre_fc_norm_hidden[hcH]) SINGLE group over all hcH
   std::vector<float> h_norm(hcH, 0.0f);
@@ -873,14 +908,46 @@ bool GraphModel::MtpStep(const std::vector<float>& last_hstate, uint32_t next_to
 
   // R_s = e' + h'_s ; h'_s = h_n[s] @ fc_hidden^T per branch, shared weights.
   std::vector<float> R(hcH, 0.0f);
-  for (uint32_t s = 0; s < hc; ++s) {
-    const float* hs = h_norm.data() + static_cast<size_t>(s) * H;
-    float* rs = R.data() + static_cast<size_t>(s) * H;
+#if defined(__AVX2__)
+  if (hc == 4) {
+    // One pass over each fc_hidden row feeds all four branches (shared weights).
     for (uint32_t o = 0; o < H; ++o) {
       const float* row = mtp_fc_hidden_.data() + static_cast<size_t>(o) * H;
-      float acc = 0.0f;
-      for (uint32_t i = 0; i < H; ++i) acc += hs[i] * row[i];
-      rs[o] = e_proj[o] + acc;  // per-branch broadcast sum
+      __m256 a0 = _mm256_setzero_ps(), a1 = _mm256_setzero_ps();
+      __m256 a2 = _mm256_setzero_ps(), a3 = _mm256_setzero_ps();
+      uint32_t i = 0;
+      for (; i + 8 <= H; i += 8) {
+        const __m256 w = _mm256_loadu_ps(row + i);
+        a0 = _mm256_fmadd_ps(_mm256_loadu_ps(h_norm.data() + 0 * H + i), w, a0);
+        a1 = _mm256_fmadd_ps(_mm256_loadu_ps(h_norm.data() + 1 * H + i), w, a1);
+        a2 = _mm256_fmadd_ps(_mm256_loadu_ps(h_norm.data() + 2 * H + i), w, a2);
+        a3 = _mm256_fmadd_ps(_mm256_loadu_ps(h_norm.data() + 3 * H + i), w, a3);
+      }
+      float v0 = Hsum256(a0), v1 = Hsum256(a1), v2 = Hsum256(a2), v3 = Hsum256(a3);
+      for (; i < H; ++i) {
+        const float w = row[i];
+        v0 += h_norm[0 * H + i] * w;
+        v1 += h_norm[1 * H + i] * w;
+        v2 += h_norm[2 * H + i] * w;
+        v3 += h_norm[3 * H + i] * w;
+      }
+      R[0 * H + o] = e_proj[o] + v0;
+      R[1 * H + o] = e_proj[o] + v1;
+      R[2 * H + o] = e_proj[o] + v2;
+      R[3 * H + o] = e_proj[o] + v3;
+    }
+  } else
+#endif
+  {
+    for (uint32_t s = 0; s < hc; ++s) {
+      const float* hs = h_norm.data() + static_cast<size_t>(s) * H;
+      float* rs = R.data() + static_cast<size_t>(s) * H;
+      for (uint32_t o = 0; o < H; ++o) {
+        const float* row = mtp_fc_hidden_.data() + static_cast<size_t>(o) * H;
+        float acc = 0.0f;
+        for (uint32_t i = 0; i < H; ++i) acc += hs[i] * row[i];
+        rs[o] = e_proj[o] + acc;  // per-branch broadcast sum
+      }
     }
   }
 
@@ -974,8 +1041,12 @@ std::vector<float> GraphModel::DraftLogits(const std::vector<float>& last_hstate
   std::vector<float> low(lowrank, 0.0f);
   for (uint32_t r = 0; r < lowrank; ++r) {
     const float* row = mtp_mixer_down_.data() + static_cast<size_t>(r) * hcH;
+#if defined(__AVX2__)
+    float acc = DotAvx2(row, hn.data(), hcH);
+#else
     float acc = 0.0f;
     for (uint32_t i = 0; i < hcH; ++i) acc += row[i] * hn[i];
+#endif
     low[r] = acc / static_cast<float>(hc);
     low[r] = low[r] / (1.0f + std::exp(-low[r]));  // silu
   }
@@ -983,8 +1054,12 @@ std::vector<float> GraphModel::DraftLogits(const std::vector<float>& last_hstate
   std::vector<float> gate(hcH, 0.0f);
   for (uint32_t r = 0; r < hcH; ++r) {
     const float* row = mtp_mixer_up_.data() + static_cast<size_t>(r) * lowrank;
+#if defined(__AVX2__)
+    const float acc = DotAvx2(row, low.data(), lowrank);
+#else
     float acc = 0.0f;
     for (uint32_t i = 0; i < lowrank; ++i) acc += row[i] * low[i];
+#endif
     gate[r] = 1.0f / (1.0f + std::exp(-acc));
   }
   // h[d] = mean_s gate[s*H+d] * hn[s*H+d]          [H]
