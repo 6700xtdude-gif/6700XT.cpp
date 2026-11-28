@@ -56,3 +56,22 @@ free rel_L2 `0.06356` against `2 x Q4 = 0.06181`, a 2.06x ratio. Q3's cosine is 
 Caveat: the D1 accuracy cell is the committed 80/20 mixed suite, not the 75.4/24.6
 `--cold-after 386` store; the fixtures hold only 66 and 41 experts and run five seed-6700
 steps. This is layer-level evidence, not a full 48-layer token test.
+
+## Packer rebuild (2026-11-27, before any store build)
+
+`observed`: the first attempts to build `store_d1` and `store_q3` failed at layer 0 with
+`[layer] FAIL: unknown argument --map`, `exit=1`. Cause: the main orchestrator started at
+17:31, before `f96c861` (17:39) added `--map` to the orchestrator and the packer, so the
+main store's 17 layers were built by an older script and an older binary without map
+certification. `build/n22_pack_layer.exe` had last been linked at 16:55 and an ASCII byte
+scan confirmed it did not contain the string `--map`.
+
+Fix: rebuilt `n22_pack_layer.exe` from clean current source (`ninja -C build
+n22_pack_layer`, exit 0). The new binary contains both `--map` and the
+`header cache and map disagree` diagnostic; its SHA-256 is
+`5E7CC9797751742F7A3F8C9B3EF7644A0327D8CB1DBFD1A6E15FF7A18C20B95C`.
+
+The frozen frontmatter's `packer_sha256` (`1B90486D...`) is therefore stale as packer
+identity. Engine identity is unchanged: `n22_serve.exe` is still
+`3D95FB22...`. All three stores are being rebuilt from scratch with the new packer so
+each cell is `--complete --map` certified. No measurement depends on the stale hash.
