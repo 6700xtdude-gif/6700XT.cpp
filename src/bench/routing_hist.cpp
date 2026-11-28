@@ -142,6 +142,9 @@ int main(int argc, char** argv) {
   const uint32_t n_rows = n_layers + (use_mtp ? 1u : 0u);
   std::vector<std::vector<uint32_t>> counts(n_rows, std::vector<uint32_t>(n_experts, 0));
   std::vector<uint64_t> layer_total(n_rows, 0);
+  // Per-layer sequence of router picks (first kSeqCap tokens) for chunk-reuse stats.
+  constexpr uint32_t kSeqCap = 512;
+  std::vector<std::vector<std::vector<uint32_t>>> seq(n_rows);
   uint64_t calls = 0;
 
   model.SetRoutingObserver([&](uint32_t layer, uint32_t /*pos*/,
@@ -154,6 +157,13 @@ int main(int argc, char** argv) {
         ++counts[layer][e];
         ++layer_total[layer];
       }
+    }
+    if (seq[layer].size() < kSeqCap) {
+      std::vector<uint32_t> pick;
+      pick.reserve(top_idx.size());
+      for (uint32_t e : top_idx)
+        if (e < n_experts) pick.push_back(e);
+      seq[layer].push_back(std::move(pick));
     }
   });
   if (use_mtp) {
@@ -292,6 +302,35 @@ int main(int argc, char** argv) {
                   distinct, 100.0 * base, 100.0 * cov[2], 100.0 * cov[5], 100.0 * cov[7]);
     }
   }
+
+  // Chunk reuse: for W consecutive tokens at one layer, how many picks does each
+  // distinct expert serve? Higher = a batched expert GEMM pays more.
+  std::printf("[routing] chunk_reuse (picks per distinct expert, avg over layers):");
+  for (uint32_t W : {1u, 8u, 16u, 32u, 64u, 128u, 256u}) {
+    double sum = 0.0;
+    uint32_t used = 0;
+    for (uint32_t l = 0; l < n_layers; ++l) {
+      const auto& s = seq[l];
+      if (s.size() < W) continue;
+      uint64_t picks = 0, uniq = 0;
+      for (uint32_t base = 0; base + W <= s.size(); base += W) {
+        std::vector<uint32_t> all;
+        all.reserve(W * 10);
+        for (uint32_t i = 0; i < W; ++i)
+          all.insert(all.end(), s[base + i].begin(), s[base + i].end());
+        std::sort(all.begin(), all.end());
+        all.erase(std::unique(all.begin(), all.end()), all.end());
+        picks += static_cast<uint64_t>(W) * 10ull;
+        uniq += all.size();
+      }
+      if (uniq > 0) {
+        sum += static_cast<double>(picks) / static_cast<double>(uniq);
+        ++used;
+      }
+    }
+    if (used > 0) std::printf(" W%u=%.2f", W, sum / used);
+  }
+  std::printf("\n");
 
   std::printf("[routing] aggregate: baseline_first3=%.2f%% ", 100.0 * baseline_sum / n_rows);
   for (size_t i = 0; i < ks.size(); ++i)

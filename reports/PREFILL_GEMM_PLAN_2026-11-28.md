@@ -32,6 +32,18 @@ That is where the 100x lives: Strata's 586 tok/s at 11k tokens is a GPU GEMM pat
 with experts batched over a large chunk, on a model whose dense and expert weights
 mostly sit in VRAM.
 
+Measured on our routing logs (`reports/m4_chunk_reuse_2026-11-28.log`), picks per
+distinct expert inside a chunk:
+
+| chunk W | 1 | 8 | 16 | 32 | 64 | 128 | 256 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| picks/expert | 1.00 | 1.95 | 2.46 | 3.19 | 4.38 | 6.21 | 9.58 |
+
+So a 64-token chunk gives ~4.4x weight reuse per expert and a 256-token chunk
+~9.6x. Real but bounded: an expert GEMM over 4-10 rows is still small, which is
+why the plan batches dense first (T-wide) and then experts, and why GDN/PLE
+(sequential by nature) will set the floor.
+
 Our engine cannot emulate that with the current single-token kernels. It needs a
 chunked prefill scheduler plus batched kernels.
 
