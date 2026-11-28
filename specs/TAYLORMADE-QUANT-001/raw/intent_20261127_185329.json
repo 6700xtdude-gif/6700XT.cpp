@@ -1,0 +1,39 @@
+{
+  "spec_id": "TAYLORMADE-QUANT-001",
+  "spec_version": "1",
+  "spec_sha256": "37E69B3A7C033C4FFC41C122990EEF07D7F02A98BE8B40EE6737A1443E91582E",
+  "created": "2026-11-27T18:53:29.325306-06:00",
+  "dry_run": true,
+  "question": "On layers 0-16 of Qwen3.8-Flash-Next, which expert-quant pack (all Q4, D1 hot/cold split, all Q3) gives the best decode rate without breaking the pre-registered layer-output fidelity gate?",
+  "checks": [
+    {
+      "check": "engine_exists",
+      "ok": true,
+      "path": "C:\\Users\\6700XT\\.gemini\\antigravity\\scratch\\Taylormade\\build\\n22_serve.exe"
+    },
+    {
+      "check": "engine_sha256",
+      "ok": true,
+      "expected": "3D95FB226FCE6673336A532C998CE6E5CCB23320697E3BEB107D227F7211AA74",
+      "actual": "3D95FB226FCE6673336A532C998CE6E5CCB23320697E3BEB107D227F7211AA74"
+    },
+    {
+      "check": "model_sha256:Q4",
+      "ok": true,
+      "expected": "3A092D3A9A542093A9C3524023F05F9E1289CCF23324735CE32AE70BF58700EC",
+      "actual": "3A092D3A9A542093A9C3524023F05F9E1289CCF23324735CE32AE70BF58700EC"
+    },
+    {
+      "check": "model_sha256:D1",
+      "ok": true,
+      "expected": "3A092D3A9A542093A9C3524023F05F9E1289CCF23324735CE32AE70BF58700EC",
+      "actual": "3A092D3A9A542093A9C3524023F05F9E1289CCF23324735CE32AE70BF58700EC"
+    },
+    {
+      "check": "model_sha256:Q3",
+      "ok": true,
+      "expected": "3A092D3A9A542093A9C3524023F05F9E1289CCF23324735CE32AE70BF58700EC",
+      "actual": "3A092D3A9A542093A9C3524023F05F9E1289CCF23324735CE32AE70BF58700EC"
+    }
+  ]
+}
