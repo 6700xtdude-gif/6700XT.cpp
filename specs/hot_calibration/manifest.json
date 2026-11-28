@@ -1,6 +1,13 @@
 {
   "kind": "hot_set_calibration_corpus",
+  "profile": "local",
   "seed": 6700,
+  "read_sources": [
+    "claude_export",
+    "gemini_session",
+    "opencode_session",
+    "pi_session"
+  ],
   "split_rule": "sha256('6700'+prompt)[:4] % 5 == 0 -> holdout",
   "sources": {
     "records": "C:\\Users\\6700XT\\.gemini\\antigravity\\scratch\\endo\\CORPUS\\NORMALIZED\\records.jsonl",

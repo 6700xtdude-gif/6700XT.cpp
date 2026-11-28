@@ -38,7 +38,7 @@ def clean(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
-def from_records(path: Path) -> list[tuple[str, str]]:
+def from_records(path: Path, sources: set[str]) -> list[tuple[str, str]]:
     """Returns (source, prompt) pairs from the ENDO normalized records."""
     out: list[tuple[str, str]] = []
     with path.open("r", encoding="utf-8") as fh:
@@ -51,9 +51,15 @@ def from_records(path: Path) -> list[tuple[str, str]]:
             except json.JSONDecodeError:
                 continue
             src = rec.get("source")
-            if src not in SESSION_SOURCES:
+            if src not in sources:
                 continue
             content = rec.get("content") or ""
+            if src not in SESSION_SOURCES:
+                # Prose sources (reddit, gmail, ...) stand in as one prompt each.
+                text = clean(content)[:MAX_CHARS]
+                if len(text) >= 12:
+                    out.append((src, text))
+                continue
             lines = content.splitlines()
             i = 0
             while i < len(lines):
@@ -113,9 +119,16 @@ def main() -> int:
     ap.add_argument("--calib", type=int, default=48)
     ap.add_argument("--holdout", type=int, default=16)
     ap.add_argument("--out", type=Path, default=OUT_DIR)
+    ap.add_argument("--sources", default="opencode_session,gemini_session,claude_export",
+                    help="comma-separated ENDO record sources to read")
+    ap.add_argument("--no-pi", action="store_true", help="skip pi session JSONL")
+    ap.add_argument("--profile", default="local", help="label written into the manifest")
     args = ap.parse_args()
 
-    pairs = from_records(args.records) + from_pi(args.pi)
+    sources = {s.strip() for s in args.sources.split(",") if s.strip()}
+    pairs = from_records(args.records, sources)
+    if not args.no_pi:
+        pairs += from_pi(args.pi)
     if not pairs:
         print("no prompts found", file=sys.stderr)
         return 1
@@ -142,7 +155,9 @@ def main() -> int:
     args.out.mkdir(parents=True, exist_ok=True)
     manifest = {
         "kind": "hot_set_calibration_corpus",
+        "profile": args.profile,
         "seed": 6700,
+        "read_sources": sorted(sources) + ([] if args.no_pi else ["pi_session"]),
         "split_rule": "sha256('6700'+prompt)[:4] % 5 == 0 -> holdout",
         "sources": {
             "records": str(args.records),

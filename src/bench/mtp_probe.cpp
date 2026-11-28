@@ -164,6 +164,9 @@ int main(int argc, char** argv) {
   const int steps = (argc > 6) ? std::max(2, std::atoi(argv[6])) : 16;
   std::string mode = (argc > 7) ? argv[7] : "ab";
   const std::string out_json = (argc > 8) ? argv[8] : "";
+  const std::string hot_file = (argc > 9 && std::string(argv[9]) != "-") ? argv[9] : "";
+  const uint32_t hot_n =
+      (argc > 10) ? static_cast<uint32_t>(std::max(0, std::atoi(argv[10]))) : 3u;
 
   tmade::Tokenizer tok;
   {
@@ -182,6 +185,8 @@ int main(int argc, char** argv) {
   cfg.enable_mtp = true;      // load mtp_globals.n22 + mtp_layer0.n22
   cfg.mtp_store_dir.clear();  // defaults to store_dir
   cfg.mtp_hot_experts = 3;
+  cfg.hot_experts_per_layer = hot_n;
+  cfg.hot_set_file = hot_file;
 
   tmade::GraphModel model;
   std::string err;
@@ -233,6 +238,25 @@ int main(int argc, char** argv) {
                 s1.drafted > 0 ? 100.0 * s1.accepted / s1.drafted : 0.0,
                 identical ? "true" : "false");
     std::printf("[mtp_probe] spec_text=\"%s\"\n", tok.Decode(s1.gen).c_str());
+    if (!out_json.empty()) {
+      FILE* f = std::fopen(out_json.c_str(), "wb");
+      if (f) {
+        std::fprintf(f, "{\n  \"tool\": \"Taylormade n22_mtp_probe\",\n  \"mode\": \"abx\",\n");
+        std::fprintf(f, "  \"hot_n\": %u,\n  \"steps\": %d,\n  \"prompt\": \"%s\",\n", hot_n, steps,
+                     prompt.c_str());
+        std::fprintf(f,
+                     "  \"mean_plain_ms_per_token\": %.3f,\n"
+                     "  \"mean_spec_ms_per_token\": %.3f,\n"
+                     "  \"speedup\": %.4f,\n"
+                     "  \"accept_rate_pct\": %.3f,\n"
+                     "  \"outputs_identical\": %s\n}\n",
+                     plain_mean, spec_mean, spec_mean > 0.0 ? plain_mean / spec_mean : 0.0,
+                     s1.drafted > 0 ? 100.0 * s1.accepted / s1.drafted : 0.0,
+                     identical ? "true" : "false");
+        std::fclose(f);
+        std::printf("[mtp_probe] wrote %s\n", out_json.c_str());
+      }
+    }
     return identical ? 0 : 3;
   }
 

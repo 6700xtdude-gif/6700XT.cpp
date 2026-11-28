@@ -65,6 +65,7 @@ int main(int argc, char** argv) {
       (argc > 8) ? static_cast<uint32_t>(std::max(0, std::atoi(argv[8]))) : 0u;
   const uint32_t max_prompts =
       (argc > 9) ? static_cast<uint32_t>(std::max(0, std::atoi(argv[9]))) : 0u;
+  const uint32_t top_n = (argc > 10) ? static_cast<uint32_t>(std::max(1, std::atoi(argv[10]))) : 32u;
 
   std::vector<std::string> prompts = {
       "The capital of France is",
@@ -196,7 +197,7 @@ int main(int argc, char** argv) {
         hot_path.compare(hot_path.size() - suffix.size(), suffix.size(), suffix) == 0) {
       hot_path.resize(hot_path.size() - suffix.size());
     }
-    hot_path += "_hot32.txt";
+    hot_path += "_hot" + std::to_string(top_n) + ".txt";
     hf = std::fopen(hot_path.c_str(), "wb");
     if (hf) {
       std::fprintf(hf, "# taylormade hot sets: layer,count,expert ids by descending picks\n");
@@ -211,8 +212,8 @@ int main(int argc, char** argv) {
     baseline_sum += base;
 
     if (hf) {
-      std::fprintf(hf, "%u,32", l);
-      for (uint32_t i = 0; i < 32 && i < n_experts; ++i) std::fprintf(hf, ",%u", order[i]);
+      std::fprintf(hf, "%u,%u", l, top_n);
+      for (uint32_t i = 0; i < top_n && i < n_experts; ++i) std::fprintf(hf, ",%u", order[i]);
       std::fprintf(hf, "\n");
     }
 
@@ -234,7 +235,7 @@ int main(int argc, char** argv) {
       for (size_t i = 0; i < ks.size(); ++i)
         std::fprintf(f, "%s\"k%u\": %.2f", i ? ", " : "", ks[i], 100.0 * cov[i]);
       std::fprintf(f, "}, \"top\": [");
-      for (uint32_t i = 0; i < 32 && i < n_experts; ++i)
+      for (uint32_t i = 0; i < top_n && i < n_experts; ++i)
         std::fprintf(f, "%s{\"id\": %u, \"count\": %u}", i ? ", " : "", order[i],
                      counts[l][order[i]]);
       std::fprintf(f, "]}%s\n", l + 1 == n_layers ? "" : ",");

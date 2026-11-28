@@ -1,0 +1,39 @@
+{
+  "kind": "hot_set_calibration_corpus",
+  "profile": "other_user_prose",
+  "seed": 6700,
+  "read_sources": [
+    "gmail",
+    "reddit"
+  ],
+  "split_rule": "sha256('6700'+prompt)[:4] % 5 == 0 -> holdout",
+  "sources": {
+    "records": "C:\\Users\\6700XT\\.gemini\\antigravity\\scratch\\endo\\CORPUS\\NORMALIZED\\records.jsonl",
+    "pi": "C:\\Users\\6700XT\\.pi\\agent\\sessions"
+  },
+  "found": {
+    "total_pairs": 185,
+    "unique": 182,
+    "calib_pool": 150,
+    "holdout_pool": 32
+  },
+  "written": {
+    "calib": {
+      "file": "specs\\hot_calibration\\other_profile\\prompts_calib.txt",
+      "count": 48,
+      "sha256": "509533D14A3BAABC0FB7E53A04E3F85C96E3D7A6C55B80289801F3553A840446",
+      "by_source": {
+        "reddit": 20,
+        "gmail": 28
+      },
+      "chars_median": 287
+    },
+    "holdout": {
+      "file": "specs\\hot_calibration\\other_profile\\prompts_holdout.txt",
+      "count": 0,
+      "sha256": "01BA4719C80B6FE911B091A7C05124B64EEECE964E09C058EF8F9805DACA546B",
+      "by_source": {},
+      "chars_median": 0
+    }
+  }
+}
