@@ -75,3 +75,22 @@ The frozen frontmatter's `packer_sha256` (`1B90486D...`) is therefore stale as p
 identity. Engine identity is unchanged: `n22_serve.exe` is still
 `3D95FB22...`. All three stores are being rebuilt from scratch with the new packer so
 each cell is `--complete --map` certified. No measurement depends on the stale hash.
+
+## Aborted v1 timing run & clean hand-off to `TEST_SPEC_V2.md` (2026-11-27)
+
+- **Aborted v1 attempt (`specs/TAYLORMADE-QUANT-001/raw/serve_q4_20261127_194100.log`):**
+  All three 17-layer stores (`store_q4`, `store_d1`, `store_q3`) completed and certified
+  `17/17` (`globals.n22` present). Running `scripts/tm_quant_bench.py` against frozen
+  `TEST_SPEC.md` (v1) exited `1` on cell `Q4` because `n22_serve.exe` defaulted to 48
+  layers (`graph model init failed: layer 17.n22 not found in store_dir/stripe_dir`) when
+  `--max-layers 17` was omitted, and `vram_summary()` raised `FileNotFoundError` on the
+  uncreated VRAM CSV before writing `cell_q4_*.json`. Both v1 `TEST_SPEC.md` and the
+  aborted log remain untouched on disk.
+- **Hand-off to `TEST_SPEC_V2.md`:**
+  - `specs/TAYLORMADE-QUANT-001/TEST_SPEC_V2.md` (`version: 2`, `max_layers: 17`),
+    SHA-256 `0C6093131A24F2E6D5827FEAC41F904E0FF3A4B6425AC13B3BDF5284153C6D64`
+  - `build/n22_serve.exe` (commit `947457f`, incremental KV/GDN/PLE prefix continuation,
+    verified bit-identical across 10 tokens + PLE in `n22_m4_fixes_test.exe` 43/43 PASS),
+    SHA-256 `0C456C91135019FF345FE18BF8CAB2B3C5FEFA7EE00D7974DD0DDE7920B8A3A1`
+  - `scripts/tm_quant_bench.py` (supports v1/v2 spec hashes, `--max-layers`, and missing-CSV
+    crash guard), SHA-256 `48B17756E8C7366707DA9230FE78F26CF1637E63D2A20DA7B431780575716D12`

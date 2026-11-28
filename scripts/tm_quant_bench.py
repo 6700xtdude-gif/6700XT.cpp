@@ -23,7 +23,10 @@ import threading
 import time
 from datetime import datetime
 
-FROZEN_SPEC_SHA256 = "37E69B3A7C033C4FFC41C122990EEF07D7F02A98BE8B40EE6737A1443E91582E"
+FROZEN_SPEC_SHA256 = {
+    "1": "37E69B3A7C033C4FFC41C122990EEF07D7F02A98BE8B40EE6737A1443E91582E",
+    "2": "0C6093131A24F2E6D5827FEAC41F904E0FF3A4B6425AC13B3BDF5284153C6D64",
+}
 PROMPT = "The quick brown fox jumps over the lazy dog. " * 40
 MAX_TOKENS = 64
 SERVE_MAX_TOKENS = 128
@@ -209,6 +212,8 @@ def certified_layers(store_dir):
 
 
 def vram_summary(csv_path):
+    if not os.path.isfile(csv_path):
+        return {"samples": 0, "dedicated_peak_mib": None, "shared_peak_mib": None}
     dedicated, shared = [], []
     with open(csv_path, "r", encoding="ascii") as fh:
         next(fh, None)
@@ -242,6 +247,10 @@ def run_cell(cell, data, root, out_dir, harness_hash, spec_hash):
     layers, certified = certified_layers(store_dir)
     if not certified:
         raise SystemExit("store %s has layer files without complete bit: %s" % (label, layers))
+    max_layers = int(data["max_layers"]) if data.get("max_layers") else None
+    if max_layers is not None and len(layers) != max_layers:
+        raise SystemExit("store %s has %d layers, expected max_layers=%d" %
+                         (label, len(layers), max_layers))
 
     engine = resolve(root, data["engine_exe"])
     spec_path = resolve(root, data.get("spec_path", "specs/qwen38_flash_next.model_spec.json"))
@@ -249,6 +258,8 @@ def run_cell(cell, data, root, out_dir, harness_hash, spec_hash):
     cmd = [engine, str(port), "--graph", "--store-dir", store_dir,
            "--spec", spec_path, "--ple", ple_path,
            "--max-tokens", str(SERVE_MAX_TOKENS), "--max-seq", str(SERVE_MAX_SEQ)]
+    if max_layers is not None:
+        cmd += ["--max-layers", str(max_layers)]
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
     log_path = os.path.join(out_dir, "serve_%s_%s.log" % (label.lower(), ts))
     vram_csv = os.path.join(out_dir, "vram_%s_%s.csv" % (label.lower(), ts))
@@ -359,10 +370,14 @@ def main():
         raise SystemExit("usage: tm_quant_bench.py <TEST_SPEC.md>")
     spec_path = os.path.abspath(sys.argv[1])
     spec_hash = sha256_file(spec_path)
-    if spec_hash != FROZEN_SPEC_SHA256:
-        raise SystemExit("spec hash differs from frozen value: %s != %s" %
-                         (spec_hash, FROZEN_SPEC_SHA256))
     data = parse_frontmatter(spec_path)
+    spec_ver = str(data.get("version", "1"))
+    expected_spec_hash = FROZEN_SPEC_SHA256.get(spec_ver)
+    if not expected_spec_hash:
+        raise SystemExit("unsupported frozen spec version: %s" % spec_ver)
+    if spec_hash != expected_spec_hash:
+        raise SystemExit("spec hash differs from frozen v%s value: %s != %s" %
+                         (spec_ver, spec_hash, expected_spec_hash))
     root = os.path.normpath(data["repo_root"])
     out_dir = resolve(root, data["output_dir"])
     os.makedirs(out_dir, exist_ok=True)
