@@ -192,6 +192,75 @@ int main(int argc, char** argv) {
 
   if (!rb_next_ok || !rb_logits_ok) return 2;
 
+  // ---- Gate 4: three-token burst exactness + both rollback boundaries ----
+  const uint32_t t3 = Argmax(seq2);
+  std::vector<uint32_t> p3 = p2;
+  p3.push_back(t3);
+
+  model.ResetState();
+  (void)model.Logits(prefix);
+  std::vector<float> r1 = model.Logits(p1);
+  std::vector<float> r2 = model.Logits(p2);
+  std::vector<float> r3 = model.Logits(p3);
+  std::vector<uint8_t> ref3_state;
+  const bool ref3_ok = model.ReadbackAll(ref3_state);
+
+  model.ResetState();
+  (void)model.Logits(prefix);
+  std::vector<std::vector<float>> bg;
+  if (!model.LogitsBurst(prefix, {t1, t2, t3}, bg, true)) return 1;
+  std::vector<uint8_t> burst3_state;
+  const bool burst3_ok = model.ReadbackAll(burst3_state);
+  const bool b_log1 = same(bg[0], r1), b_log2 = same(bg[1], r2), b_log3 = same(bg[2], r3);
+  const bool b_ids = (model.cached_ids() == p3);
+  const bool b_state = ref3_ok && burst3_ok && ref3_state.size() == burst3_state.size() &&
+                       std::memcmp(ref3_state.data(), burst3_state.data(), ref3_state.size()) == 0;
+  std::printf("[pair] BURST3 EXACT logits1=%s logits2=%s logits3=%s ids=%s state=%s\n",
+              b_log1 ? "true" : "false", b_log2 ? "true" : "false", b_log3 ? "true" : "false",
+              b_ids ? "true" : "false", b_state ? "true" : "false");
+  if (!b_log1 || !b_log2 || !b_log3 || !b_ids || !b_state) return 2;
+
+  // Reference next-token states after t1 and after t2, then the same from a burst
+  // that is rolled back to each boundary.
+  const uint32_t good1 = Argmax(r1);
+  const uint32_t good2 = Argmax(r2);
+  std::vector<uint32_t> q1v = p1;
+  q1v.push_back(good1);
+  std::vector<uint32_t> q2v = p2;
+  q2v.push_back(good2);
+
+  model.ResetState();
+  (void)model.Logits(prefix);
+  (void)model.Logits(p1);
+  std::vector<float> ref_next1 = model.Logits(q1v);
+
+  model.ResetState();
+  (void)model.Logits(prefix);
+  (void)model.Logits(p1);
+  (void)model.Logits(p2);
+  std::vector<float> ref_next2 = model.Logits(q2v);
+
+  model.ResetState();
+  (void)model.Logits(prefix);
+  std::vector<std::vector<float>> bg1;
+  (void)model.LogitsBurst(prefix, {t1, t2, t3}, bg1, true);
+  model.RollbackBurst(0);
+  std::vector<float> rb1_next = model.Logits(q1v);
+
+  model.ResetState();
+  (void)model.Logits(prefix);
+  std::vector<std::vector<float>> bg2;
+  (void)model.LogitsBurst(prefix, {t1, t2, t3}, bg2, true);
+  model.RollbackBurst(1);
+  std::vector<float> rb2_next = model.Logits(q2v);
+
+  const bool rb1_ok = same(ref_next1, rb1_next);
+  const bool rb2_ok = same(ref_next2, rb2_next);
+  std::printf("[pair] ROLLBACK_B0=%s ROLLBACK_B1=%s (max_abs_diff %.6g / %.6g)\n",
+              rb1_ok ? "true" : "false", rb2_ok ? "true" : "false", max_diff(ref_next1, rb1_next),
+              max_diff(ref_next2, rb2_next));
+  if (!rb1_ok || !rb2_ok) return 2;
+
   // ---- Gate 2: cost, alternating order to cancel warm-up bias ----
   double seq_ms = 0.0, pair_ms = 0.0;
   for (int r = 0; r < rounds; ++r) {
@@ -235,5 +304,47 @@ int main(int argc, char** argv) {
               "pair_per_token_ms=%.3f speedup_vs_plain=%.4f\n",
               seq_avg, pair_avg, seq_avg > 0.0 ? pair_avg / seq_avg : 0.0, per_token,
               per_token > 0.0 ? (0.5 * seq_avg) / per_token : 0.0);
+
+  // Three-token burst cost, same alternating protocol.
+  double seq3_ms = 0.0, burst3_ms = 0.0;
+  for (int r = 0; r < rounds; ++r) {
+    if (r % 2 == 0) {
+      model.ResetState();
+      (void)model.Logits(prefix);
+      const auto t0 = std::chrono::steady_clock::now();
+      (void)model.Logits(p1);
+      (void)model.Logits(p2);
+      (void)model.Logits(p3);
+      seq3_ms += MsSince(t0);
+
+      model.ResetState();
+      (void)model.Logits(prefix);
+      const auto t1m = std::chrono::steady_clock::now();
+      std::vector<std::vector<float>> q;
+      (void)model.LogitsBurst(prefix, {t1, t2, t3}, q);
+      burst3_ms += MsSince(t1m);
+    } else {
+      model.ResetState();
+      (void)model.Logits(prefix);
+      const auto t0 = std::chrono::steady_clock::now();
+      std::vector<std::vector<float>> q;
+      (void)model.LogitsBurst(prefix, {t1, t2, t3}, q);
+      burst3_ms += MsSince(t0);
+
+      model.ResetState();
+      (void)model.Logits(prefix);
+      const auto t1m = std::chrono::steady_clock::now();
+      (void)model.Logits(p1);
+      (void)model.Logits(p2);
+      (void)model.Logits(p3);
+      seq3_ms += MsSince(t1m);
+    }
+  }
+  const double seq3_avg = seq3_ms / rounds;
+  const double burst3_avg = burst3_ms / rounds;
+  std::printf("[pair] TIMING3 seq_3tok_ms=%.3f burst3_3tok_ms=%.3f ratio=%.4f "
+              "burst3_per_token_ms=%.3f\n",
+              seq3_avg, burst3_avg, seq3_avg > 0.0 ? burst3_avg / seq3_avg : 0.0,
+              burst3_avg / 3.0);
   return 0;
 }

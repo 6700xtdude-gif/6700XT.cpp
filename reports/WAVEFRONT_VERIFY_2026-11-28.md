@@ -80,7 +80,58 @@ expected tokens per pair is 1.85; measured cost per pair is ~220 ms + 25 ms draf
 `inferred`: the remaining headroom is more drafts per verify (K=2), not a cheaper
 pair.
 
-## 7. State
+## 7. K=2 (three-token burst) — measured and rejected
+
+The Afterburner K-sweep pointed at K=2/3, so the pair scheduler was generalised
+to `LogitsBurst` (T = 2 or 3, one checkpoint per boundary). Both gates pass:
+
+| Gate | Result |
+| --- | --- |
+| BURST3 logits after t1/t2/t3 | bit-identical to three sequential forwards |
+| BURST3 cached ids + full state readback | identical |
+| rollback to boundary 0 (after t1) | next-token logits identical (diff 0) |
+| rollback to boundary 1 (after t2) | next-token logits identical (diff 0) |
+
+Cost (`reports/pair_wavefront_2026-11-28.log`):
+
+| burst | sequential | ratio | per token |
+| --- | ---: | ---: | ---: |
+| 2 tokens: 217.4 ms | 312.8 ms | 0.695 | 108.7 ms |
+| 3 tokens: 332.4 ms | 476.8 ms | 0.697 | 110.8 ms |
+
+The third token is **not free**: the marginal cost is ~115 ms against a plain
+forward of ~159 ms. The pipeline overlaps one dense pass with one expert batch;
+deeper bursts add CPU expert time, which is serialised on one worker.
+
+Speculative A/B with two chained drafts (`abk2`), 24 tokens:
+
+| pass | ms/token |
+| --- | ---: |
+| plain.1 | 159.4 |
+| k2.1 | 180.4 |
+| plain.2 | 167.9 |
+| k2.2 | 158.7 |
+
+- Mean **plain 163.65 vs K=2 169.57 → 0.965x** (slower).
+- Draft acceptance: **draft 1 = 90% (9/10)**, **chained draft 2 = 50% (5/10)**.
+- Outputs identical; `observed` `reports/mtp_k2_2026-11-28.log`.
+
+Break-even arithmetic: an extra draft costs the burst marginal (~115 ms) plus the
+draft pass (~25 ms) = ~140 ms, and can only pay if it is accepted more than
+140/159 ≈ **88%** of the time. Measured 50%. The chained MTP draft compounds its
+own error (it conditions on the draft layer's hidden, not the main model's), which
+is the same reason Afterburner's K≥3 needed a full 0.5B drafter model.
+
+**Decision: K=1 stays the decode default.** The burst is kept — it is exact,
+generalises the pair scheduler, and is the right tool for prompt batching, where
+a 0.697 ratio per token is a real prefill gain (though far from the 10x-class
+batching a GEMM prefill path would need).
+
+`inferred`: T=3 needs two boundary checkpoint sets, so the slot cost doubles from
+158 MiB to ~316 MiB, putting k40 at ~10.0 GB. Still inside the guideline but the
+WDDM margin narrows; a K=2 default would want k36.
+
+## 8. State
 
 - Wavefront verify is exact, 1.4x cheaper per token, and 1.20x end-to-end
   speculative on this prompt. MTP is no longer a net loss.

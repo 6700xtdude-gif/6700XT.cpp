@@ -864,22 +864,32 @@ void GraphModel::LogitsFromHstate(const std::vector<float>& hstate,
   return;
 }
 
-// --- Two-token wavefront verify (batch groundwork) ---------------------------
+// --- Multi-token wavefront verify (batch groundwork) -------------------------
+//
+// Runs T consecutive tokens (T = 2 or 3) with token k lagging k layers behind:
+// at step s, token k processes layer s-k. One CPU expert batch is in flight at
+// a time, so each token's GPU dense pass overlaps the previous token's AVX2
+// expert batch. Returns logits after every token.
+//
+// With checkpoint=true it also captures one boundary checkpoint per token except
+// the last: state exactly after that token (per-GDN-layer GPU snapshots taken as
+// that token finishes each layer, plus PLE conv state and n-gram context). A
+// rejected draft at any depth rolls back to its boundary without reprocessing.
 
-bool GraphModel::LogitsPair(const std::vector<uint32_t>& ids, uint32_t t1, uint32_t t2,
-                            std::vector<float>& logits1, std::vector<float>& logits2,
-                            bool checkpoint) {
-  if (!ready_) return false;
+bool GraphModel::LogitsBurst(const std::vector<uint32_t>& ids,
+                             const std::vector<uint32_t>& toks,
+                             std::vector<std::vector<float>>& logits, bool checkpoint) {
+  const uint32_t T = static_cast<uint32_t>(toks.size());
+  if (!ready_ || T < 1 || T > 3) return false;
   const uint32_t hcH = sp_.hc_hidden_size();
   const uint32_t n = static_cast<uint32_t>(runners_.size());
   if (n == 0) return false;
 
   if (checkpoint) {
-    EnsurePairSlots();
-    pair_ckpt_.valid = false;
-    pair_ckpt_.ple_conv.clear();
+    EnsureBurstSlots(T - 1);
+    for (auto& c : burst_ckpts_) c.valid = false;
   }
-  // Layer -> GDN slot index (-1 for QSA); filled once per call.
+  // Layer -> GDN slot index (-1 for QSA).
   std::vector<int> gdn_slot_of(n, -1);
   if (checkpoint) {
     int gi = 0;
@@ -900,11 +910,9 @@ bool GraphModel::LogitsPair(const std::vector<uint32_t>& ids, uint32_t t1, uint3
   }
   if (cached_ids_ != ids) return false;
 
-  const uint32_t pos1 = static_cast<uint32_t>(ids.size());
-  const uint32_t pos2 = pos1 + 1;
-
-  std::vector<float> embed1 = EmbedRow(t1);
-  std::vector<float> embed2 = EmbedRow(t2);
+  const uint32_t pos0 = static_cast<uint32_t>(ids.size());
+  std::vector<std::vector<float>> embed(T);
+  for (uint32_t k = 0; k < T; ++k) embed[k] = EmbedRow(toks[k]);
 
   struct Job {
     TaylormadeLayerRunner* runner;
@@ -912,30 +920,25 @@ bool GraphModel::LogitsPair(const std::vector<uint32_t>& ids, uint32_t t1, uint3
     uint32_t tok;
     uint32_t pos;
     uint32_t layer;
-    int slot;  // 0 = t1, 1 = t2
+    uint32_t slot;  // token index within the burst
     bool ple;
     bool last;
   };
 
-  // Order: step s handles (t1, layer s) then (t2, layer s-1). Token 2 always lags
-  // token 1 by exactly one layer, so its dense pass overlaps token 1's experts.
   std::vector<Job> jobs;
-  jobs.reserve(2 * n);
-  for (uint32_t s = 0; s <= n; ++s) {
-    if (s < n) {
-      jobs.push_back({runners_[s].get(), s ? runners_[s - 1].get() : nullptr, t1, pos1, s, 0,
-                      s == ple_layer_idx_, s + 1 == n});
-    }
-    if (s >= 1 && s - 1 < n) {
-      const uint32_t li = s - 1;
-      jobs.push_back({runners_[li].get(), li ? runners_[li - 1].get() : nullptr, t2, pos2, li, 1,
-                      li == ple_layer_idx_, li + 1 == n});
+  jobs.reserve(T * n);
+  for (uint32_t s = 0; s + 1 < n + T; ++s) {
+    for (uint32_t k = 0; k < T; ++k) {
+      if (s < k) continue;
+      const uint32_t li = s - k;
+      if (li >= n) continue;
+      jobs.push_back({runners_[li].get(), li ? runners_[li - 1].get() : nullptr, toks[k], pos0 + k,
+                      li, k, li == ple_layer_idx_, li + 1 == n});
     }
   }
 
-  std::vector<float> hfinal[2];
-  bool have_final[2] = {false, false};
-
+  std::vector<std::vector<float>> hfinal(T);
+  std::vector<char> have_final(T, 0);
   Job* pending = nullptr;
 
   auto copy_hyper = [&](TaylormadeLayerRunner* from, TaylormadeLayerRunner* to) {
@@ -954,16 +957,16 @@ bool GraphModel::LogitsPair(const std::vector<uint32_t>& ids, uint32_t t1, uint3
     j->runner->WaitExperts();
     dx_.BeginList();
     j->runner->EmitResidualCombine(true);  // readback copy; math is identical to is_last
-    if (checkpoint && j->slot == 0) {
+    if (checkpoint && j->slot + 1 < T) {
       const int gs = gdn_slot_of[j->layer];
-      if (gs >= 0 && static_cast<size_t>(gs) < pair_ckpt_.gdn_slots.size()) {
-        j->runner->RecordSnapshotTo(pair_ckpt_.gdn_slots[gs]);  // batched into this list
+      if (gs >= 0 && burst_ckpts_[j->slot].gdn_slots.size() > static_cast<size_t>(gs)) {
+        j->runner->RecordSnapshotTo(burst_ckpts_[j->slot].gdn_slots[gs]);  // batched copy
       }
     }
     dx_.SubmitAndWait();
     if (j->last) {
       hfinal[j->slot] = j->runner->ReadHyper();
-      have_final[j->slot] = true;
+      have_final[j->slot] = 1;
     }
   };
 
@@ -979,6 +982,23 @@ bool GraphModel::LogitsPair(const std::vector<uint32_t>& ids, uint32_t t1, uint3
     ple_delta.resize(hcH);
   }
 
+  auto run_ple = [&](const Job& j, std::vector<float>& h) {
+    ple_indexer_.ComputeIndices(&j.tok, 1, cached_ple_ctx_.data(), ple_indices.data());
+    std::string ple_err;
+    if (ple_reader_.Gather(ple_indices.data(), ple_indexer_.Config().head_count(),
+                           ple_bf16.data(), ple_err)) {
+      for (size_t k = 0; k < ple_bf16.size(); ++k) ple_emb[k] = Bf16ToF32(ple_bf16[k]);
+      if (ple_layer_.Forward(h.data(), ple_emb.data(), 1, ple_delta.data())) {
+        for (size_t k = 0; k < h.size(); ++k) h[k] += ple_delta[k];
+      }
+    }
+    ple_indexer_.AdvanceContext(cached_ple_ctx_, &j.tok, 1);
+    if (checkpoint && j.slot + 1 < T) {
+      burst_ckpts_[j.slot].ple_conv = ple_layer_.SnapshotConvState();
+      burst_ckpts_[j.slot].ple_ctx = cached_ple_ctx_;
+    }
+  };
+
   for (Job& j : jobs) {
     // Reusing the pending runner (or reading it as input) requires its combine first.
     if (pending != nullptr && (pending->runner == j.prev || pending->runner == j.runner)) {
@@ -988,40 +1008,12 @@ bool GraphModel::LogitsPair(const std::vector<uint32_t>& ids, uint32_t t1, uint3
 
     // ---- Input staging ----
     if (j.prev == nullptr) {
-      std::vector<float> h = (j.slot == 0) ? embed1 : embed2;
-      if (j.ple && has_ple_) {
-        ple_indexer_.ComputeIndices(&j.tok, 1, cached_ple_ctx_.data(), ple_indices.data());
-        std::string ple_err;
-        if (ple_reader_.Gather(ple_indices.data(), ple_indexer_.Config().head_count(),
-                               ple_bf16.data(), ple_err)) {
-          for (size_t k = 0; k < ple_bf16.size(); ++k) ple_emb[k] = Bf16ToF32(ple_bf16[k]);
-          if (ple_layer_.Forward(h.data(), ple_emb.data(), 1, ple_delta.data())) {
-            for (size_t k = 0; k < h.size(); ++k) h[k] += ple_delta[k];
-          }
-        }
-        ple_indexer_.AdvanceContext(cached_ple_ctx_, &j.tok, 1);
-        if (checkpoint && j.slot == 0) {
-          pair_ckpt_.ple_conv = ple_layer_.SnapshotConvState();
-          pair_ckpt_.ple_ctx = cached_ple_ctx_;
-        }
-      }
+      std::vector<float> h = embed[j.slot];
+      if (j.ple && has_ple_) run_ple(j, h);
       j.runner->UploadHyper(h);
     } else if (j.ple && has_ple_) {
       std::vector<float> h = j.prev->ReadHyper();
-      ple_indexer_.ComputeIndices(&j.tok, 1, cached_ple_ctx_.data(), ple_indices.data());
-      std::string ple_err;
-      if (ple_reader_.Gather(ple_indices.data(), ple_indexer_.Config().head_count(),
-                             ple_bf16.data(), ple_err)) {
-        for (size_t k = 0; k < ple_bf16.size(); ++k) ple_emb[k] = Bf16ToF32(ple_bf16[k]);
-        if (ple_layer_.Forward(h.data(), ple_emb.data(), 1, ple_delta.data())) {
-          for (size_t k = 0; k < h.size(); ++k) h[k] += ple_delta[k];
-        }
-      }
-      ple_indexer_.AdvanceContext(cached_ple_ctx_, &j.tok, 1);
-      if (checkpoint && j.slot == 0) {
-        pair_ckpt_.ple_conv = ple_layer_.SnapshotConvState();
-        pair_ckpt_.ple_ctx = cached_ple_ctx_;
-      }
+      run_ple(j, h);
       j.runner->UploadHyper(h);
     } else {
       dx_.BeginList();
@@ -1049,75 +1041,101 @@ bool GraphModel::LogitsPair(const std::vector<uint32_t>& ids, uint32_t t1, uint3
   }
   if (pending != nullptr) retire(pending);
 
-  if (!have_final[0] || !have_final[1]) return false;
-
-  // ---- Logits for both positions ----
-  LogitsFromHstate(hfinal[0], logits1);
-  LogitsFromHstate(hfinal[1], logits2);
-
-  // ---- Commit state: two tokens processed ----
-  cached_ids_ = ids;
-  cached_ids_.push_back(t1);
-  cached_ids_.push_back(t2);
-  if (has_mtp_) {
-    if (mtp_hstate_hist_.size() <= pos2) mtp_hstate_hist_.resize(pos2 + 1);
-    mtp_hstate_hist_[pos1] = hfinal[0];
-    mtp_hstate_hist_[pos2] = hfinal[1];
+  for (uint32_t k = 0; k < T; ++k) {
+    if (!have_final[k]) return false;
   }
-  last_hstate_ = hfinal[1];
+
+  // ---- Logits for every position ----
+  logits.resize(T);
+  for (uint32_t k = 0; k < T; ++k) LogitsFromHstate(hfinal[k], logits[k]);
+
+  // ---- Commit state ----
+  cached_ids_ = ids;
+  for (uint32_t k = 0; k < T; ++k) cached_ids_.push_back(toks[k]);
+  if (has_mtp_) {
+    if (mtp_hstate_hist_.size() < pos0 + T) mtp_hstate_hist_.resize(pos0 + T);
+    for (uint32_t k = 0; k < T; ++k) mtp_hstate_hist_[pos0 + k] = hfinal[k];
+  }
+  last_hstate_ = hfinal[T - 1];
+
   if (checkpoint) {
-    pair_ckpt_.pos1 = pos1 + 1;  // tokens processed after t1
-    pair_ckpt_.cached_ids = ids;
-    pair_ckpt_.cached_ids.push_back(t1);
-    pair_ckpt_.h1 = hfinal[0];
-    pair_ckpt_.valid = true;
+    for (uint32_t k = 0; k + 1 < T; ++k) {
+      BurstCheckpoint& ck = burst_ckpts_[k];
+      ck.valid = true;
+      ck.n_tokens = pos0 + k + 1;
+      ck.cached_ids = ids;
+      for (uint32_t i = 0; i <= k; ++i) ck.cached_ids.push_back(toks[i]);
+      ck.h = hfinal[k];
+    }
   }
   return true;
 }
 
-void GraphModel::EnsurePairSlots() {
+bool GraphModel::LogitsPair(const std::vector<uint32_t>& ids, uint32_t t1, uint32_t t2,
+                            std::vector<float>& logits1, std::vector<float>& logits2,
+                            bool checkpoint) {
+  const std::vector<uint32_t> toks = {t1, t2};
+  std::vector<std::vector<float>> lg;
+  if (!LogitsBurst(ids, toks, lg, checkpoint)) return false;
+  logits1 = std::move(lg[0]);
+  logits2 = std::move(lg[1]);
+  return true;
+}
+
+void GraphModel::EnsureBurstSlots(size_t boundaries) {
   uint32_t n_gdn = 0;
   for (const auto& r : runners_)
     if (r->ltype == LayerType::LinearAttention) ++n_gdn;
-  if (pair_ckpt_.gdn_slots.size() != n_gdn) pair_ckpt_.gdn_slots.resize(n_gdn);
+  if (burst_ckpts_.size() < boundaries) burst_ckpts_.resize(boundaries);
+  for (size_t b = 0; b < boundaries; ++b) {
+    if (burst_ckpts_[b].gdn_slots.size() != n_gdn) burst_ckpts_[b].gdn_slots.resize(n_gdn);
+  }
   uint32_t gi = 0;
   for (const auto& r : runners_) {
     if (r->ltype != LayerType::LinearAttention) continue;
     const uint64_t bytes = r->GdnSnapshotBytes();
-    GpuBuffer& b = pair_ckpt_.gdn_slots[gi++];
-    if (!b.res || b.size < bytes) {
-      b = dx_.CreateBuffer(bytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE,
-                           D3D12_RESOURCE_STATE_COPY_DEST);
+    for (size_t b = 0; b < boundaries; ++b) {
+      GpuBuffer& slot = burst_ckpts_[b].gdn_slots[gi];
+      if (!slot.res || slot.size < bytes) {
+        slot = dx_.CreateBuffer(bytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE,
+                                D3D12_RESOURCE_STATE_COPY_DEST);
+      }
     }
+    ++gi;
   }
 }
 
-void GraphModel::RollbackPair() {
-  if (!pair_ckpt_.valid) return;
+void GraphModel::RollbackBurst(uint32_t boundary) {
+  if (boundary >= burst_ckpts_.size() || !burst_ckpts_[boundary].valid) return;
+  BurstCheckpoint& ck = burst_ckpts_[boundary];
   dx_.WaitIdle();
   cpu_.WaitBatch();
-  const uint32_t N = pair_ckpt_.pos1;
+  const uint32_t N = ck.n_tokens;
 
-  // QSA: drop token2's slots (and stale tail); GDN: restore per-layer state.
+  // QSA: drop later tokens' slots (and stale tail); GDN: restore per-layer state.
   for (auto& r : runners_) r->Truncate(N);
   uint32_t gi = 0;
   dx_.BeginList();
   for (auto& r : runners_) {
     if (r->ltype != LayerType::LinearAttention) continue;
-    if (gi < pair_ckpt_.gdn_slots.size()) r->RecordRestoreFrom(pair_ckpt_.gdn_slots[gi]);
+    if (gi < ck.gdn_slots.size()) r->RecordRestoreFrom(ck.gdn_slots[gi]);
     ++gi;
   }
   dx_.SubmitAndWait();
 
-  cached_ids_ = pair_ckpt_.cached_ids;
+  cached_ids_ = ck.cached_ids;
   if (has_ple_) {
-    ple_layer_.RestoreConvState(pair_ckpt_.ple_conv);
-    cached_ple_ctx_ = pair_ckpt_.ple_ctx;
+    ple_layer_.RestoreConvState(ck.ple_conv);
+    cached_ple_ctx_ = ck.ple_ctx;
   }
   if (mtp_hstate_hist_.size() > N) mtp_hstate_hist_.resize(N);
-  last_hstate_ = pair_ckpt_.h1;
-  pair_ckpt_.valid = false;
+  if (mtp_filled_ > N) mtp_filled_ = N;  // draft slots past N were speculative
+  last_hstate_ = ck.h;
+  ck.valid = false;
+  for (uint32_t i = boundary + 1; i < burst_ckpts_.size(); ++i) burst_ckpts_[i].valid = false;
 }
+
+
 
 // --- MTP draft head (§A.1-A.3; Qwen4ExpForCausalLMMTP semantics) ------------
 
@@ -1259,7 +1277,7 @@ bool GraphModel::PrimeMtp(uint32_t pos) {
 }
 
 std::vector<float> GraphModel::DraftLogits(const std::vector<float>& last_hstate,
-                                           uint32_t next_token_id, uint32_t pos) {
+                                           uint32_t next_token_id, uint32_t pos, std::vector<float>* out_hstate) {
   if (!ready_ || !has_mtp_ || !mtp_runner_) return {};
 
   const uint32_t H = sp_.hidden_size;
@@ -1284,6 +1302,7 @@ std::vector<float> GraphModel::DraftLogits(const std::vector<float>& last_hstate
 
   std::vector<float> mtp_hstate;
   if (!MtpStep(last_hstate, next_token_id, pos, &mtp_hstate)) return {};
+  if (out_hstate) *out_hstate = mtp_hstate;
   if (pos + 1u > mtp_filled_) mtp_filled_ = pos + 1u;  // slot pos is now written
 
   // ---- MTP final mixer (identical math to Logits, mtp_mixer_*) -------------
@@ -1359,8 +1378,8 @@ std::vector<float> GraphModel::DraftLogits(const std::vector<float>& last_hstate
 }
 
 uint32_t GraphModel::DraftToken(const std::vector<float>& last_hstate, uint32_t next_token_id,
-                                uint32_t pos) {
-  std::vector<float> logits = DraftLogits(last_hstate, next_token_id, pos);
+                                uint32_t pos, std::vector<float>* out_hstate) {
+  std::vector<float> logits = DraftLogits(last_hstate, next_token_id, pos, out_hstate);
   if (logits.empty()) return 0u;
   const auto it = std::max_element(logits.begin(), logits.end());
   return static_cast<uint32_t>(it - logits.begin());

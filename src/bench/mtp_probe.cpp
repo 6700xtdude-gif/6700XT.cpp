@@ -72,6 +72,8 @@ struct RunResult {
   int forwards = 0;
   int drafted = 0;
   int accepted = 0;
+  int drafted2 = 0;  // second draft attempts (K=2)
+  int accepted2 = 0; // second draft accepts
   std::vector<double> forward_ms;  // per main forward, for a median
 };
 
@@ -152,9 +154,10 @@ RunResult RunSpec(tmade::GraphModel& model, const std::vector<uint32_t>& prompt,
   return r;
 }
 
-// Wavefront speculative decode: one MTP draft, verified by LogitsPair, with the
-// mid-pair checkpoint so a rejected draft is dropped without reprocessing t1.
-RunResult RunWave(tmade::GraphModel& model, const std::vector<uint32_t>& prompt, int steps) {
+// Wavefront speculative decode: `drafts` (1 or 2) MTP drafts verified by one
+// LogitsBurst, with boundary checkpoints so rejected drafts need no reprocessing.
+RunResult RunWave(tmade::GraphModel& model, const std::vector<uint32_t>& prompt, int steps,
+                  int drafts) {
   RunResult r;
   model.ResetState();
   std::vector<uint32_t> ids = prompt;
@@ -166,29 +169,50 @@ RunResult RunWave(tmade::GraphModel& model, const std::vector<uint32_t>& prompt,
     const std::vector<float> h = model.LastHstate();
 
     const auto d0 = std::chrono::steady_clock::now();
-    const uint32_t d = model.DraftToken(h, t, pos);
+    std::vector<float> h1, h2;
+    const uint32_t d1 = model.DraftToken(h, t, pos, drafts >= 1 ? &h1 : nullptr);
+    uint32_t d2 = 0;
+    if (drafts >= 2) d2 = model.DraftToken(h1, d1, pos + 1, &h2);
     r.draft_ms += MsSince(d0);
 
-    std::vector<float> l1, l2;
+    std::vector<uint32_t> toks = {t, d1};
+    if (drafts >= 2) toks.push_back(d2);
+    std::vector<std::vector<float>> lg;
     const auto p0 = std::chrono::steady_clock::now();
-    const bool ok = model.LogitsPair(ids, t, d, l1, l2, true);
+    const bool ok = model.LogitsBurst(ids, toks, lg, true);
     r.decode_ms += MsSince(p0);
     if (!ok) break;
-    ++r.forwards;  // one wavefront unit (two tokens)
+    ++r.forwards;
     ++r.drafted;
+    if (drafts >= 2) ++r.drafted2;
 
     ids.push_back(t);
     r.gen.push_back(t);
 
-    const bool room = static_cast<int>(r.gen.size()) < steps;
-    if (room && Argmax(l1) == d) {
-      ++r.accepted;
-      ids.push_back(d);
-      r.gen.push_back(d);
-      logits = l2;
+    const bool room1 = static_cast<int>(r.gen.size()) < steps;
+    const bool acc1 = room1 && Argmax(lg[0]) == d1;
+    if (!acc1) {
+      model.RollbackBurst(0);
+      logits = lg[0];
+      continue;
+    }
+    ++r.accepted;
+    ids.push_back(d1);
+    r.gen.push_back(d1);
+    if (drafts < 2) {
+      logits = lg[1];
+      continue;
+    }
+
+    const bool room2 = static_cast<int>(r.gen.size()) < steps;
+    if (room2 && Argmax(lg[1]) == d2) {
+      ++r.accepted2;
+      ids.push_back(d2);
+      r.gen.push_back(d2);
+      logits = lg[2];
     } else {
-      model.RollbackPair();  // state back to "after t"; t2 never committed
-      logits = l1;
+      model.RollbackBurst(1);
+      logits = lg[1];
     }
   }
   return r;
@@ -283,9 +307,9 @@ int main(int argc, char** argv) {
     const RunResult warm = RunPlain(model, prompt_ids, steps);
     (void)warm;
     const RunResult p1 = RunPlain(model, prompt_ids, steps);
-    const RunResult w1 = RunWave(model, prompt_ids, steps);
+    const RunResult w1 = RunWave(model, prompt_ids, steps, 1);
     const RunResult p2 = RunPlain(model, prompt_ids, steps);
-    const RunResult w2 = RunWave(model, prompt_ids, steps);
+    const RunResult w2 = RunWave(model, prompt_ids, steps, 1);
     PrintRun("plain.1", p1);
     PrintRun("wave.1 ", w1);
     PrintRun("plain.2", p2);
@@ -316,6 +340,53 @@ int main(int argc, char** argv) {
                      "  \"outputs_identical\": %s\n}\n",
                      plain_mean, wave_mean, wave_mean > 0.0 ? plain_mean / wave_mean : 0.0,
                      w1.drafted > 0 ? 100.0 * w1.accepted / w1.drafted : 0.0,
+                     identical ? "true" : "false");
+        std::fclose(f);
+        std::printf("[mtp_probe] wrote %s\n", out_json.c_str());
+      }
+    }
+    return identical ? 0 : 3;
+  }
+
+  // abk2: warm-up, then plain / K=2 / plain / K=2 (chained second draft).
+  if (mode == "abk2") {
+    const RunResult warm = RunPlain(model, prompt_ids, steps);
+    (void)warm;
+    const RunResult p1 = RunPlain(model, prompt_ids, steps);
+    const RunResult k2a = RunWave(model, prompt_ids, steps, 2);
+    const RunResult p2 = RunPlain(model, prompt_ids, steps);
+    const RunResult k2b = RunWave(model, prompt_ids, steps, 2);
+    PrintRun("plain.1", p1);
+    PrintRun("k2.1   ", k2a);
+    PrintRun("plain.2", p2);
+    PrintRun("k2.2   ", k2b);
+    auto per_token = [](const RunResult& r) {
+      return r.gen.empty() ? 0.0 : (r.decode_ms + r.draft_ms) / static_cast<double>(r.gen.size());
+    };
+    const double plain_mean = 0.5 * (per_token(p1) + per_token(p2));
+    const double k2_mean = 0.5 * (per_token(k2a) + per_token(k2b));
+    const bool identical = (p1.gen == p2.gen) && (p1.gen == k2a.gen) && (p1.gen == k2b.gen);
+    const double a1 = k2a.drafted > 0 ? 100.0 * k2a.accepted / k2a.drafted : 0.0;
+    const double a2 = k2a.drafted2 > 0 ? 100.0 * k2a.accepted2 / k2a.drafted2 : 0.0;
+    std::printf("[mtp_probe] SUMMARY mean_plain_ms_per_token=%.3f mean_k2_ms_per_token=%.3f "
+                "speedup=%.4f accept1_pct=%.2f accept2_pct=%.2f outputs_identical=%s\n",
+                plain_mean, k2_mean, k2_mean > 0.0 ? plain_mean / k2_mean : 0.0, a1, a2,
+                identical ? "true" : "false");
+    std::printf("[mtp_probe] k2_text=\"%s\"\n", tok.Decode(k2a.gen).c_str());
+    if (!out_json.empty()) {
+      FILE* f = std::fopen(out_json.c_str(), "wb");
+      if (f) {
+        std::fprintf(f, "{\n  \"tool\": \"Taylormade n22_mtp_probe\",\n  \"mode\": \"abk2\",\n");
+        std::fprintf(f, "  \"hot_n\": %u,\n  \"mtp_hot_n\": %u,\n  \"steps\": %d,\n  \"prompt\": \"%s\",\n",
+                     hot_n, mtp_hot_n, steps, JsonStr(prompt).c_str());
+        std::fprintf(f,
+                     "  \"mean_plain_ms_per_token\": %.3f,\n"
+                     "  \"mean_k2_ms_per_token\": %.3f,\n"
+                     "  \"speedup\": %.4f,\n"
+                     "  \"accept1_pct\": %.3f,\n"
+                     "  \"accept2_pct\": %.3f,\n"
+                     "  \"outputs_identical\": %s\n}\n",
+                     plain_mean, k2_mean, k2_mean > 0.0 ? plain_mean / k2_mean : 0.0, a1, a2,
                      identical ? "true" : "false");
         std::fclose(f);
         std::printf("[mtp_probe] wrote %s\n", out_json.c_str());

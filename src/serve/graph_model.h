@@ -70,34 +70,28 @@ class GraphModel : public IModel {
   // (deterministic, invariant I7).
   std::vector<float> Logits(const std::vector<uint32_t>& ids) override;
 
-  // Two-token wavefront verify (batch groundwork). Requires `ids` to be the
-  // current prefix (cached_ids_ == ids); Logits(ids) may be called first to
-  // establish it. Processes t1 at pos N and t2 at pos N+1 with token 2 lagging
-  // token 1 by one layer, overlapping token 2's dense pass with token 1's expert
-  // batch, then returns logits for both positions (N+1 and N+2). State advances
-  // by two tokens. Returns false if the prefix could not be established.
-  //
-  // Arithmetic per position is untouched, so the returned logits must match two
-  // sequential Logits calls bit-for-bit (verified by n22_pair_probe).
+  // Multi-token wavefront verify. Runs T consecutive tokens (T = 2 or 3) with
+  // token k lagging k layers; returns logits after each token. With
+  // checkpoint=true it also captures one boundary checkpoint per token except
+  // the last (state exactly after that token), so any rejected draft rolls back
+  // without reprocessing. Requires cached_ids_ == ids (call Logits(ids) first).
+  bool LogitsBurst(const std::vector<uint32_t>& ids, const std::vector<uint32_t>& toks,
+                   std::vector<std::vector<float>>& logits, bool checkpoint = false);
   bool LogitsPair(const std::vector<uint32_t>& ids, uint32_t t1, uint32_t t2,
                   std::vector<float>& logits1, std::vector<float>& logits2,
                   bool checkpoint = false);
 
-  // Mid-pair checkpoint: state exactly after t1, so a rejected t2 costs nothing
-  // extra (no reprocessing). Filled by LogitsPair(..., checkpoint=true).
-  struct PairCheckpoint {
+  struct BurstCheckpoint {
     bool valid = false;
-    uint32_t pos1 = 0;                    // token count after t1
-    std::vector<uint32_t> cached_ids;     // prefix + t1
-    std::vector<float> h1;                // token1 final pre-mixer hstate
-    std::vector<float> ple_conv;          // PLE conv state after t1 (has_ple_)
-    std::vector<uint32_t> ple_ctx;        // PLE indexer n-gram context after t1
+    uint32_t n_tokens = 0;                // token count at this boundary
+    std::vector<uint32_t> cached_ids;     // ids up to and including the boundary token
+    std::vector<float> h;                 // boundary token pre-mixer hstate
+    std::vector<float> ple_conv;          // PLE conv state at the boundary
+    std::vector<uint32_t> ple_ctx;        // PLE n-gram context at the boundary
     std::vector<GpuBuffer> gdn_slots;     // one per GDN layer, COPY_DEST
   };
-  const PairCheckpoint& pair_checkpoint() const { return pair_ckpt_; }
-  // Restore the state after t1 (only after a checkpointed LogitsPair). Drops t2's
-  // KV slots, restores GDN + PLE conv, rewinds ids/history, keeps last_hstate_=h1.
-  void RollbackPair();
+  void RollbackBurst(uint32_t boundary);
+  void RollbackPair() { RollbackBurst(0); }
 
   const ModelSpec& spec() const { return sp_; }
 
@@ -125,7 +119,7 @@ class GraphModel : public IModel {
   // MTP draft logits [vocab_size] for `next_token_id` at `pos`, given main-model
   // pre-mixer hstate [hc_hidden_size()]. Empty when !HasMtp().
   std::vector<float> DraftLogits(const std::vector<float>& last_hstate, uint32_t next_token_id,
-                                 uint32_t pos);
+                                 uint32_t pos, std::vector<float>* out_hstate = nullptr);
   // Prime mtp.layers.0 over prefix positions [1, pos) so the draft attends to the
   // real prompt history (Part A.3; sglang fuses input token j with hidden j-1).
   // Uses the per-token main hstates captured by Logits(). Idempotent; called
@@ -133,7 +127,8 @@ class GraphModel : public IModel {
   bool PrimeMtp(uint32_t pos);
   uint32_t MtpPrefilledPositions() const { return mtp_filled_; }
   // Argmax over DraftLogits. 0 when !HasMtp() or logits empty.
-  uint32_t DraftToken(const std::vector<float>& last_hstate, uint32_t next_token_id, uint32_t pos);
+  uint32_t DraftToken(const std::vector<float>& last_hstate, uint32_t next_token_id, uint32_t pos,
+                      std::vector<float>* out_hstate = nullptr);
   // Reset persistent state (KV/GDN/PLE) for main + MTP runners.
   void ResetState();
 
@@ -271,8 +266,8 @@ class GraphModel : public IModel {
   // Lazily ensure per-GDN slot buffers exist + are sized; (re)create COPY_DEST.
   void EnsureCheckpointSlot();
   void EnsureCheckpointSlot(SpeculativeCheckpoint& slot);
-  void EnsurePairSlots();
-  PairCheckpoint pair_ckpt_;
+  void EnsureBurstSlots(size_t boundaries);
+  std::vector<BurstCheckpoint> burst_ckpts_;
 
   // One MTP layer step: fusion (e', h' per branch) -> mtp.layers.0 -> pre-mixer
   // hstate out [hcH]. `out_hstate` null when only the KV needs priming.
