@@ -1,0 +1,16 @@
+{
+  "layer": 0,
+  "layer_prefix": "mtp.layers.0.",
+  "shards_needed": [47,49,53,57,60,62,66,70,72,76,78,82,86,88,90,94,100,102,106,108,112],
+  "shards_packed": [47,49,53,57,60,62,66,70,72,76,78,82,86,88,90,94,100,102,106,108,112],
+  "records": 1046,
+  "source_bytes": 5174934016,
+  "packed_bytes": 1417654272,
+  "file_bytes": 1418297344,
+  "hashes_verified": 1046,
+  "hashes_bad": 0,
+  "expert_quant": "mixed",
+  "cold_after": 386,
+  "marked_complete": true,
+  "pass": true
+}

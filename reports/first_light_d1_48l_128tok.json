@@ -1,0 +1,125 @@
+{
+  "bench_json_before_sha256": "42f1d923d9cdd3fd2eacf802a6d0e1aab9e74af897b727e8bb46389e97ca0d33",
+  "start_code": 200,
+  "start_resp": {
+    "ok": true,
+    "managed": true,
+    "pid": 17244,
+    "args": [
+      "8199",
+      "--graph",
+      "--store-dir",
+      "D:\\taylormade_m4\\store_d1",
+      "--spec",
+      "specs\\qwen38_flash_next.model_spec.json",
+      "--ple",
+      "D:\\taylormade_m4\\store\\ple.pler",
+      "--max-tokens",
+      "128",
+      "--max-seq",
+      "512"
+    ],
+    "launch": {
+      "pid": 17244,
+      "exe": "C:\\Users\\6700XT\\.gemini\\antigravity\\scratch\\Taylormade\\build\\n22_serve.exe",
+      "args": [
+        "8199",
+        "--graph",
+        "--store-dir",
+        "D:\\taylormade_m4\\store_d1",
+        "--spec",
+        "specs\\qwen38_flash_next.model_spec.json",
+        "--ple",
+        "D:\\taylormade_m4\\store\\ple.pler",
+        "--max-tokens",
+        "128",
+        "--max-seq",
+        "512"
+      ],
+      "cwd": "C:\\Users\\6700XT\\.gemini\\antigravity\\scratch\\Taylormade",
+      "port": 8199,
+      "maxLayers": null,
+      "startedAt": "2026-11-28T04:34:52.383Z"
+    },
+    "engine": "6700XT.cpp",
+    "url": "http://127.0.0.1:8199",
+    "online": true,
+    "ready": true,
+    "busy": false,
+    "health": {
+      "status": "ok",
+      "busy": false,
+      "model": "taylormade-qwen38-flash-next",
+      "engine": "taylormade"
+    },
+    "healthStatus": "ok",
+    "healthModel": "taylormade-qwen38-flash-next",
+    "healthEngine": "taylormade",
+    "models": [
+      {
+        "id": "taylormade-qwen38-flash-next"
+      }
+    ],
+    "loadedModelIds": [
+      "taylormade-qwen38-flash-next"
+    ],
+    "lastChecked": 1795840502206,
+    "lastError": null
+  },
+  "smoke_code": 200,
+  "smoke_resp": {
+    "ok": true,
+    "engine": "6700XT.cpp",
+    "model": "taylormade-qwen38-flash-next",
+    "prompt": "Reply with one short sentence confirming you are alive and ready.",
+    "maxTokens": 32,
+    "text": "The user wants a single short sentence confirming I'm alive and ready. Simple, direct response needed. I'm alive and ready.",
+    "nGen": 29,
+    "ttftMs": 10043,
+    "tg": 2.23,
+    "elapsedMs": 22583,
+    "stored": false
+  },
+  "bench_json_after_sha256": "42f1d923d9cdd3fd2eacf802a6d0e1aab9e74af897b727e8bb46389e97ca0d33",
+  "bench_json_unchanged": true,
+  "run_128": {
+    "prompt": "What is the capital of France? Answer in one short sentence.",
+    "reply_text": "\nThe user asks for the capital of France and wants a one short sentence answer. This is straightforward: Paris.\n\n\nThe capital of France is Paris.\n",
+    "finish_reason": "stop",
+    "token_chunks": 36,
+    "ttft_ms": 5303.27,
+    "decode_s": 10.88,
+    "decode_tok_s": 3.217,
+    "total_s": 17.864,
+    "memory_after_gen": {
+      "working_set_mib": 30215.32,
+      "gpu_dedicated_mib": 5185.82,
+      "pid": 17244,
+      "private_mib": 6903.32,
+      "gpu_shared_mib": 15.13
+    }
+  },
+  "stop_code": 200,
+  "stop_resp": {
+    "ok": true,
+    "pid": 17244,
+    "online": false,
+    "state": {
+      "engine": "6700XT.cpp",
+      "url": "http://127.0.0.1:8199",
+      "online": false,
+      "ready": false,
+      "busy": false,
+      "managed": false,
+      "pid": null,
+      "health": null,
+      "healthStatus": "offline",
+      "healthModel": null,
+      "healthEngine": null,
+      "models": [],
+      "loadedModelIds": [],
+      "lastChecked": 1795840544698,
+      "lastError": "GET /health -> fetch failed"
+    }
+  }
+}

@@ -70,7 +70,7 @@ int wmain(int argc, wchar_t** argv) {
   const std::string out_path = Narrow(argv[5]);
 
   ShardPackOptions opts;
-  opts.layer_prefix = "model.language_model.layers." + std::to_string(layer) + ".";
+  std::string custom_prefix;
   bool mark_complete = false, delete_shards = false, allow_missing = false;
   uint64_t toc_slots = 4096ull;
   std::string json_path, map_path;
@@ -82,6 +82,8 @@ int wmain(int argc, wchar_t** argv) {
       delete_shards = true;
     } else if (a == "--allow-missing") {
       allow_missing = true;
+    } else if (a == "--prefix" && i + 1 < argc) {
+      custom_prefix = Narrow(argv[++i]);
     } else if (a == "--experts" && i + 1 < argc) {
       const std::string r = Narrow(argv[++i]);
       const auto dash = r.find('-');
@@ -106,6 +108,10 @@ int wmain(int argc, wchar_t** argv) {
       return 2;
     }
   }
+
+  opts.layer_prefix = !custom_prefix.empty()
+                          ? custom_prefix
+                          : ("model.language_model.layers." + std::to_string(layer) + ".");
 
   ModelSpec spec;
   std::string err;

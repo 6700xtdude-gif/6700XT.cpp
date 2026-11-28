@@ -1,0 +1,11 @@
+{
+  "records": 7,
+  "source_bytes": 39367680,
+  "packed_bytes": 40235008,
+  "file_bytes": 40251392,
+  "hashes_verified": 7,
+  "hashes_bad": 0,
+  "marked_complete": true,
+  "missing_shards": 0,
+  "pass": true
+}

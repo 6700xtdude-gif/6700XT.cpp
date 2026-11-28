@@ -98,11 +98,13 @@ int wmain(int argc, wchar_t** argv) {
 
   bool allow_missing = false;
   bool mark_complete = false;
+  bool is_mtp = false;
   std::string json_path;
   for (int i = 5; i < argc; ++i) {
     const std::string a = Narrow(argv[i]);
     if (a == "--allow-missing") allow_missing = true;
     else if (a == "--complete") mark_complete = true;
+    else if (a == "--mtp") is_mtp = true;
     else if (a == "--json" && i + 1 < argc) json_path = Narrow(argv[++i]);
     else {
       std::printf("[globals] FAIL: unknown argument %s\n", a.c_str());
@@ -119,18 +121,38 @@ int wmain(int argc, wchar_t** argv) {
 
   // Note: Qwen4Exp has no model.language_model.norm.weight; hyper_connection_mixer
   // performs the final grouped RMSNorm and 4-branch contraction before lm_head.
-  std::vector<GlobalTarget> targets = {
-      {"model.language_model.hyper_connection_mixer.hc_norm.weight",
-       "hyper_connection_mixer.hc_norm.weight", QuantType::F32, ""},
-      {"model.language_model.hyper_connection_mixer.input_mix_weight_down.weight",
-       "hyper_connection_mixer.input_mix_weight_down.weight", QuantType::F32, ""},
-      {"model.language_model.hyper_connection_mixer.input_mix_weight_up.weight",
-       "hyper_connection_mixer.input_mix_weight_up.weight", QuantType::F32, ""},
-      {"model.language_model.embed_tokens.weight",
-       "embed_tokens.weight", spec.quant_policy.dense_quant, ""},
-      {"lm_head.weight",
-       "lm_head.weight", spec.quant_policy.dense_quant, ""},
-  };
+  std::vector<GlobalTarget> targets;
+  if (is_mtp) {
+    targets = {
+        {"mtp.pre_fc_norm_embedding.weight",
+         "pre_fc_norm_embedding.weight", QuantType::F32, ""},
+        {"mtp.pre_fc_norm_hidden.weight",
+         "pre_fc_norm_hidden.weight", QuantType::F32, ""},
+        {"mtp.fc_embedding.weight",
+         "fc_embedding.weight", spec.quant_policy.dense_quant, ""},
+        {"mtp.fc_hidden.weight",
+         "fc_hidden.weight", spec.quant_policy.dense_quant, ""},
+        {"mtp.hyper_connection_mixer.hc_norm.weight",
+         "hyper_connection_mixer.hc_norm.weight", QuantType::F32, ""},
+        {"mtp.hyper_connection_mixer.input_mix_weight_down.weight",
+         "hyper_connection_mixer.input_mix_weight_down.weight", QuantType::F32, ""},
+        {"mtp.hyper_connection_mixer.input_mix_weight_up.weight",
+         "hyper_connection_mixer.input_mix_weight_up.weight", QuantType::F32, ""},
+    };
+  } else {
+    targets = {
+        {"model.language_model.hyper_connection_mixer.hc_norm.weight",
+         "hyper_connection_mixer.hc_norm.weight", QuantType::F32, ""},
+        {"model.language_model.hyper_connection_mixer.input_mix_weight_down.weight",
+         "hyper_connection_mixer.input_mix_weight_down.weight", QuantType::F32, ""},
+        {"model.language_model.hyper_connection_mixer.input_mix_weight_up.weight",
+         "hyper_connection_mixer.input_mix_weight_up.weight", QuantType::F32, ""},
+        {"model.language_model.embed_tokens.weight",
+         "embed_tokens.weight", spec.quant_policy.dense_quant, ""},
+        {"lm_head.weight",
+         "lm_head.weight", spec.quant_policy.dense_quant, ""},
+    };
+  }
 
   if (!ResolveShardsFromMap(map_path, targets, err)) {
     std::printf("[globals] FAIL: %s\n", err.c_str());
