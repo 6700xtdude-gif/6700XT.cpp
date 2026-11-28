@@ -1,0 +1,259 @@
+{
+  "spec_id": "TAYLORMADE-QUANT-001",
+  "spec_version": "2",
+  "spec_sha256": "0C6093131A24F2E6D5827FEAC41F904E0FF3A4B6425AC13B3BDF5284153C6D64",
+  "harness_sha256": "48B17756E8C7366707DA9230FE78F26CF1637E63D2A20DA7B431780575716D12",
+  "engine_sha256": "0C456C91135019FF345FE18BF8CAB2B3C5FEFA7EE00D7974DD0DDE7920B8A3A1",
+  "cell": "Q3",
+  "created": "2026-11-27T19:56:33.070611-06:00",
+  "command": [
+    "C:\\Users\\6700XT\\.gemini\\antigravity\\scratch\\Taylormade\\build\\n22_serve.exe",
+    "8199",
+    "--graph",
+    "--store-dir",
+    "D:/taylormade_m4/store_q3",
+    "--spec",
+    "C:\\Users\\6700XT\\.gemini\\antigravity\\scratch\\Taylormade\\specs\\qwen38_flash_next.model_spec.json",
+    "--ple",
+    "D:/taylormade_m4/store/ple.pler",
+    "--max-tokens",
+    "128",
+    "--max-seq",
+    "512",
+    "--max-layers",
+    "17"
+  ],
+  "flags": [
+    "--graph",
+    "--store-dir",
+    "D:/taylormade_m4/store_q3",
+    "--spec",
+    "C:\\Users\\6700XT\\.gemini\\antigravity\\scratch\\Taylormade\\specs\\qwen38_flash_next.model_spec.json",
+    "--ple",
+    "D:/taylormade_m4/store/ple.pler",
+    "--max-tokens",
+    "128",
+    "--max-seq",
+    "512",
+    "--max-layers",
+    "17"
+  ],
+  "store_dir": "D:/taylormade_m4/store_q3",
+  "store_manifest": [
+    {
+      "name": "build_state.json",
+      "bytes": 300,
+      "sha256": "4343BB9A26FBF26AEB219F9667F649C09AA3DB87F58AAEFEC1031BE2E3F48879"
+    },
+    {
+      "name": "globals.n22",
+      "bytes": 1377132544,
+      "sha256": "31F98ACE2C3DBDEE1329F7085FA362DD4EC24A32C69198C320DB09A7504DC1F1"
+    },
+    {
+      "name": "layer0.n22",
+      "bytes": 1188175872,
+      "sha256": "81EA71B0789EE1BBEFA9A35827B073C48B25F78058411535CA6ECA6C3C801957"
+    },
+    {
+      "name": "layer1.n22",
+      "bytes": 1223290880,
+      "sha256": "0CECCCCDF3F02C34F18ADEAB4BA0731F01C83454E4222BD8C419DEAF6A621565"
+    },
+    {
+      "name": "layer10.n22",
+      "bytes": 1188175872,
+      "sha256": "FBD0E2AE1E3EDEFB2976447D213F6D4DA9FFF02752CA2FA890CB75AC47C2D0CC"
+    },
+    {
+      "name": "layer11.n22",
+      "bytes": 1181138944,
+      "sha256": "02F9A13B25557A52AEC0F856AA332F94CB4F70BBF580D2FDD6A958FCAE4A787E"
+    },
+    {
+      "name": "layer12.n22",
+      "bytes": 1188175872,
+      "sha256": "CCFE6645C3BF5FD8E7E15175BA14C021C9CEE847840700DB7EBD9BFA7DD373D3"
+    },
+    {
+      "name": "layer13.n22",
+      "bytes": 1188175872,
+      "sha256": "41B8684A95F421F5DA3DE5D950CAB93912DCDA33D7625A97C8B608AEF4A9B08A"
+    },
+    {
+      "name": "layer14.n22",
+      "bytes": 1188175872,
+      "sha256": "6B0B73AD0834C988635D291079F451566E5BCC6EA776D20B236ABDC5D01FFC24"
+    },
+    {
+      "name": "layer15.n22",
+      "bytes": 1181138944,
+      "sha256": "F724EEFD2E3AA7E47205321500EF6F66DFBFF5B8956DB6AC44E12A0B0D11C086"
+    },
+    {
+      "name": "layer16.n22",
+      "bytes": 1188175872,
+      "sha256": "6569AEAFD3A81A96D61D5B8CBF8FE026B470B27935E6045D81DAF9E4E4C27C5E"
+    },
+    {
+      "name": "layer2.n22",
+      "bytes": 1188175872,
+      "sha256": "9828C583CD512B320D5B4B3FDD8A548D28E6E1A5357013C43B4D2CE255040FB9"
+    },
+    {
+      "name": "layer3.n22",
+      "bytes": 1181138944,
+      "sha256": "4F37775FF82D91E5560F9BF5F94065003D6EE20EE40D8A542A6F4400732C74F8"
+    },
+    {
+      "name": "layer4.n22",
+      "bytes": 1188175872,
+      "sha256": "524851019A762673E091DD6A98C87EF172E4266B7B5B5F9738F8EF91D5D356F3"
+    },
+    {
+      "name": "layer5.n22",
+      "bytes": 1188175872,
+      "sha256": "AF20EC5E653461DAE40598D9AC452C449CCE88EFBF78DC4F7EFB8A6D0B9FA685"
+    },
+    {
+      "name": "layer6.n22",
+      "bytes": 1188175872,
+      "sha256": "49C247FA72E6ACBDC93C1751E11FEEA17F1FCCEABC4ACD0CAF7C283F360C1DFA"
+    },
+    {
+      "name": "layer7.n22",
+      "bytes": 1181138944,
+      "sha256": "11EFEC222FB95FA70919DB5129C918FBE45AE2D30388294D18161316866EEFE3"
+    },
+    {
+      "name": "layer8.n22",
+      "bytes": 1188175872,
+      "sha256": "13158311CCF7A99C6295621073ACD22FD922558AA5A884414A635B44FBE0580E"
+    },
+    {
+      "name": "layer9.n22",
+      "bytes": 1188175872,
+      "sha256": "0DC486A6E50C5AA11DD9F7713E0B634BA3626D7AE42ABBBB30C001018A06A775"
+    }
+  ],
+  "layer_completion_bits": [
+    {
+      "name": "layer0.n22",
+      "complete_bit": 1
+    },
+    {
+      "name": "layer1.n22",
+      "complete_bit": 1
+    },
+    {
+      "name": "layer10.n22",
+      "complete_bit": 1
+    },
+    {
+      "name": "layer11.n22",
+      "complete_bit": 1
+    },
+    {
+      "name": "layer12.n22",
+      "complete_bit": 1
+    },
+    {
+      "name": "layer13.n22",
+      "complete_bit": 1
+    },
+    {
+      "name": "layer14.n22",
+      "complete_bit": 1
+    },
+    {
+      "name": "layer15.n22",
+      "complete_bit": 1
+    },
+    {
+      "name": "layer16.n22",
+      "complete_bit": 1
+    },
+    {
+      "name": "layer2.n22",
+      "complete_bit": 1
+    },
+    {
+      "name": "layer3.n22",
+      "complete_bit": 1
+    },
+    {
+      "name": "layer4.n22",
+      "complete_bit": 1
+    },
+    {
+      "name": "layer5.n22",
+      "complete_bit": 1
+    },
+    {
+      "name": "layer6.n22",
+      "complete_bit": 1
+    },
+    {
+      "name": "layer7.n22",
+      "complete_bit": 1
+    },
+    {
+      "name": "layer8.n22",
+      "complete_bit": 1
+    },
+    {
+      "name": "layer9.n22",
+      "complete_bit": 1
+    }
+  ],
+  "vram_instance": "luid_0x00000000_0x0000d9ab_phys_0",
+  "vram_baseline_dedicated_mib": 30.4,
+  "prompt": "The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. ",
+  "requested_max_tokens": 64,
+  "attempts": [
+    {
+      "rep": 1,
+      "http_status": 200,
+      "sse_data_events": 65,
+      "wall_seconds": 83.24,
+      "ttft_ms": 69788.3,
+      "decode_tok_s": 4.758,
+      "decode_span_s": 13.452
+    },
+    {
+      "rep": 2,
+      "http_status": 200,
+      "sse_data_events": 65,
+      "wall_seconds": 81.448,
+      "ttft_ms": 66904.5,
+      "decode_tok_s": 4.401,
+      "decode_span_s": 14.543
+    },
+    {
+      "rep": 3,
+      "http_status": 200,
+      "sse_data_events": 65,
+      "wall_seconds": 78.885,
+      "ttft_ms": 65753.6,
+      "decode_tok_s": 4.874,
+      "decode_span_s": 13.132
+    }
+  ],
+  "server_log": "C:\\Users\\6700XT\\.gemini\\antigravity\\scratch\\Taylormade\\specs\\TAYLORMADE-QUANT-001\\raw\\serve_q3_20261127_195631.log",
+  "health_ok": true,
+  "usage_http_status": 200,
+  "usage_from_api": {
+    "prompt_tokens": 409,
+    "completion_tokens": 64,
+    "total_tokens": 64
+  },
+  "status": "OK",
+  "server_exit_code": 1,
+  "vram_csv": "C:\\Users\\6700XT\\.gemini\\antigravity\\scratch\\Taylormade\\specs\\TAYLORMADE-QUANT-001\\raw\\vram_q3_20261127_195631.csv",
+  "vram": {
+    "samples": 318,
+    "dedicated_peak_mib": 2272.0,
+    "shared_peak_mib": 13.5
+  },
+  "ended": "2026-11-27T20:02:18.815672-06:00"
+}
