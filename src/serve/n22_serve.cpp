@@ -399,6 +399,11 @@ int main(int argc, char** argv) {
           std::vector<uint32_t> gen_ids;
           std::string decoded_so_far;
           uint32_t gen = 0;
+          // MTP: draft the token after the one just sampled; score it against the
+          // main model's next token (true 1-step accept, with MTP prefix priming).
+          uint32_t mtp_pending = 0;
+          uint32_t mtp_pending_pos = 0;
+          bool mtp_have_pending = false;
           for (; gen < static_cast<uint32_t>(n_gen); ++gen) {
             auto logits = model->Logits(ids);
             SamplerConfig cfg;
@@ -407,21 +412,25 @@ int main(int argc, char** argv) {
             uint32_t t = sampler.Pick(logits, cfg);
             if (t == model->EosId()) break;
 
-            if (graph_model && graph_model->HasMtp() && !ids.empty()) {
-              uint32_t last_tok = ids.back();
-              uint32_t pos = static_cast<uint32_t>(ids.size()) - 1;
-              const auto& last_h = graph_model->LastHstate();
-              if (!last_h.empty()) {
-                uint32_t draft = graph_model->DraftToken(last_h, last_tok, pos);
-                mtp_drafts_total.fetch_add(1, std::memory_order_relaxed);
-                if (draft == t) {
-                  mtp_drafts_accepted.fetch_add(1, std::memory_order_relaxed);
-                }
-              }
+            if (graph_model && graph_model->HasMtp() && mtp_have_pending &&
+                ids.size() == mtp_pending_pos) {
+              mtp_drafts_total.fetch_add(1, std::memory_order_relaxed);
+              if (mtp_pending == t) mtp_drafts_accepted.fetch_add(1, std::memory_order_relaxed);
+              mtp_have_pending = false;
             }
 
             ids.push_back(t);
             gen_ids.push_back(t);
+
+            if (graph_model && graph_model->HasMtp()) {
+              const auto& last_h = graph_model->LastHstate();
+              if (!last_h.empty()) {
+                const uint32_t dpos = static_cast<uint32_t>(ids.size()) - 1;
+                mtp_pending = graph_model->DraftToken(last_h, t, dpos);
+                mtp_pending_pos = static_cast<uint32_t>(ids.size());
+                mtp_have_pending = true;
+              }
+            }
 
             std::string full = tok.Decode(gen_ids);
             size_t boundary = Utf8CompleteLength(full);
@@ -460,6 +469,9 @@ int main(int argc, char** argv) {
           std::vector<uint32_t> gen_ids;
           const size_t prompt_len = ids.size();
           uint32_t gen = 0;
+          uint32_t mtp_pending = 0;
+          uint32_t mtp_pending_pos = 0;
+          bool mtp_have_pending = false;
           for (; gen < static_cast<uint32_t>(n_gen); ++gen) {
             auto logits = model->Logits(ids);
             SamplerConfig cfg;
@@ -468,23 +480,29 @@ int main(int argc, char** argv) {
             uint32_t t = sampler.Pick(logits, cfg);
             if (t == model->EosId()) break;
 
-            if (graph_model && graph_model->HasMtp() && !ids.empty()) {
-              uint32_t last_tok = ids.back();
-              uint32_t pos = static_cast<uint32_t>(ids.size()) - 1;
-              const auto& last_h = graph_model->LastHstate();
-              if (!last_h.empty()) {
-                uint32_t draft = graph_model->DraftToken(last_h, last_tok, pos);
-                ++req_mtp_drafts;
-                mtp_drafts_total.fetch_add(1, std::memory_order_relaxed);
-                if (draft == t) {
-                  ++req_mtp_accepted;
-                  mtp_drafts_accepted.fetch_add(1, std::memory_order_relaxed);
-                }
+            if (graph_model && graph_model->HasMtp() && mtp_have_pending &&
+                ids.size() == mtp_pending_pos) {
+              ++req_mtp_drafts;
+              mtp_drafts_total.fetch_add(1, std::memory_order_relaxed);
+              if (mtp_pending == t) {
+                ++req_mtp_accepted;
+                mtp_drafts_accepted.fetch_add(1, std::memory_order_relaxed);
               }
+              mtp_have_pending = false;
             }
 
             ids.push_back(t);
             gen_ids.push_back(t);
+
+            if (graph_model && graph_model->HasMtp()) {
+              const auto& last_h = graph_model->LastHstate();
+              if (!last_h.empty()) {
+                const uint32_t dpos = static_cast<uint32_t>(ids.size()) - 1;
+                mtp_pending = graph_model->DraftToken(last_h, t, dpos);
+                mtp_pending_pos = static_cast<uint32_t>(ids.size());
+                mtp_have_pending = true;
+              }
+            }
           }
           std::string text = tok.Decode(gen_ids);
           std::string resp =

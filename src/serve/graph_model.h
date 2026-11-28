@@ -74,6 +74,12 @@ class GraphModel : public IModel {
   // pre-mixer hstate [hc_hidden_size()]. Empty when !HasMtp().
   std::vector<float> DraftLogits(const std::vector<float>& last_hstate, uint32_t next_token_id,
                                  uint32_t pos);
+  // Prime mtp.layers.0 over prefix positions [1, pos) so the draft attends to the
+  // real prompt history (Part A.3; sglang fuses input token j with hidden j-1).
+  // Uses the per-token main hstates captured by Logits(). Idempotent; called
+  // automatically by DraftLogits/DraftToken. False if history is too short.
+  bool PrimeMtp(uint32_t pos);
+  uint32_t MtpPrefilledPositions() const { return mtp_filled_; }
   // Argmax over DraftLogits. 0 when !HasMtp() or logits empty.
   uint32_t DraftToken(const std::vector<float>& last_hstate, uint32_t next_token_id, uint32_t pos);
   // Reset persistent state (KV/GDN/PLE) for main + MTP runners.
@@ -168,6 +174,11 @@ class GraphModel : public IModel {
 
   // Pre-mixer hyper-connection residual captured by the last Logits() call. [hcH]
   std::vector<float> last_hstate_;
+  // Per-position pre-mixer hstates captured during prefill [pos][hcH]; needed by
+  // PrimeMtp to run the MTP layer over the prefix. Cleared by ResetState.
+  std::vector<std::vector<float>> mtp_hstate_hist_;
+  // Next MTP position to prime. Position 0 is never primed (no h_{-1} input).
+  uint32_t mtp_filled_ = 1;
 
   // --- MTP draft head (additive; invariant I1 preserved; no hardcoded dims) ---
   bool has_mtp_ = false;
@@ -189,6 +200,11 @@ class GraphModel : public IModel {
   // Lazily ensure per-GDN slot buffers exist + are sized; (re)create COPY_DEST.
   void EnsureCheckpointSlot();
   void EnsureCheckpointSlot(SpeculativeCheckpoint& slot);
+
+  // One MTP layer step: fusion (e', h' per branch) -> mtp.layers.0 -> pre-mixer
+  // hstate out [hcH]. `out_hstate` null when only the KV needs priming.
+  bool MtpStep(const std::vector<float>& last_hstate, uint32_t next_token_id, uint32_t pos,
+               std::vector<float>* out_hstate);
 };
 
 }  // namespace tmade

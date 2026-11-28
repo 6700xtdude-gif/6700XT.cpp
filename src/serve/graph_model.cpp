@@ -662,10 +662,15 @@ std::vector<float> GraphModel::ForwardHidden(const std::vector<uint32_t>& ids) {
     }
     if (prev != nullptr) {
       const bool is_last = (i + 1 == ids.size());
+      const bool want_h = is_last || has_mtp_;
       dx_.BeginList();
-      prev->EmitResidualCombine(is_last);
+      prev->EmitResidualCombine(want_h);
       dx_.SubmitAndWait();
-      if (is_last) hstate = prev->ReadHyper();
+      if (want_h) hstate = prev->ReadHyper();
+      if (has_mtp_) {
+        if (mtp_hstate_hist_.size() <= i) mtp_hstate_hist_.resize(i + 1);
+        mtp_hstate_hist_[i] = hstate;
+      }
     }
   }
   cached_ids_ = ids;
@@ -683,6 +688,8 @@ void GraphModel::ResetState() {
     cached_ple_ctx_.clear();
   }
   cached_ids_.clear();
+  mtp_hstate_hist_.clear();
+  mtp_filled_ = 1;
   if (has_mtp_ && mtp_runner_) mtp_runner_->ResetState();
 }
 
@@ -758,32 +765,27 @@ std::vector<float> GraphModel::Logits(const std::vector<uint32_t>& ids) {
 
 // --- MTP draft head (§A.1-A.3; Qwen4ExpForCausalLMMTP semantics) ------------
 
-std::vector<float> GraphModel::DraftLogits(const std::vector<float>& last_hstate,
-                                           uint32_t next_token_id, uint32_t pos) {
-  if (!ready_ || !has_mtp_ || !mtp_runner_) return {};
+bool GraphModel::MtpStep(const std::vector<float>& last_hstate, uint32_t next_token_id,
+                         uint32_t pos, std::vector<float>* out_hstate) {
+  if (!ready_ || !has_mtp_ || !mtp_runner_) return false;
 
   const uint32_t H = sp_.hidden_size;        // hidden_size
   const uint32_t hc = sp_.hc_count;          // hyper-connection branch count
   const uint32_t hcH = sp_.hc_hidden_size(); // hc_count * hidden_size
-  const uint32_t V = sp_.vocab_size;         // vocab_size
-  const uint32_t lowrank = sp_.hc_lowrank;   // hc_lowrank
   const float eps = sp_.rms_norm_eps;
 
   // Inputs must be full-width; pad/trim defensively rather than read OOB.
-  if (last_hstate.size() < hcH) return {};
+  if (last_hstate.size() < hcH) return false;
   if (mtp_pre_fc_norm_embedding_.size() < H || mtp_pre_fc_norm_hidden_.size() < hcH ||
       mtp_fc_embedding_.size() < static_cast<size_t>(H) * H ||
-      mtp_fc_hidden_.size() < static_cast<size_t>(H) * H ||
-      mtp_mixer_hc_norm_.size() < hcH ||
-      mtp_mixer_down_.size() < static_cast<size_t>(lowrank) * hcH ||
-      mtp_mixer_up_.size() < static_cast<size_t>(hcH) * lowrank) {
-    return {};
+      mtp_fc_hidden_.size() < static_cast<size_t>(H) * H) {
+    return false;
   }
 
   // ---- Fusion (§A.1.1, §A.2): e' + h'_s per branch, summed -----------------
   // e = EmbedRow(next_token_id) -> first H floats (token embedding; shared table).
   std::vector<float> e_full = EmbedRow(next_token_id);
-  if (e_full.size() < H) return {};
+  if (e_full.size() < H) return false;
   const float* e = e_full.data();  // first H floats are the token embedding
 
   // e_n = RMSNorm(e ; pre_fc_norm_embedding[H])
@@ -829,7 +831,55 @@ std::vector<float> GraphModel::DraftLogits(const std::vector<float>& last_hstate
   dx_.BeginList();
   mtp_runner_->EmitResidualCombine(true);
   dx_.SubmitAndWait();
-  std::vector<float> mtp_hstate = mtp_runner_->ReadHyper();
+  if (out_hstate) *out_hstate = mtp_runner_->ReadHyper();
+  return true;
+}
+
+bool GraphModel::PrimeMtp(uint32_t pos) {
+  if (!ready_ || !has_mtp_ || !mtp_runner_) return false;
+  const uint32_t have = static_cast<uint32_t>(cached_ids_.size());
+  if (pos > have) return false;
+  if (pos <= mtp_filled_) return true;  // already primed through pos-1
+  // Need main-model hstates for positions [0, pos-1].
+  if (mtp_hstate_hist_.size() < pos) return false;
+  for (uint32_t j = mtp_filled_; j < pos; ++j) {
+    if (j >= have) return false;
+    if (mtp_hstate_hist_[j - 1].empty() || mtp_hstate_hist_[j - 1].size() < sp_.hc_hidden_size()) {
+      return false;
+    }
+    // MTP input at position j is (hidden of j-1, token at j) — sglang forward
+    // receives the shifted token ids with the previous positions' hidden states.
+    if (!MtpStep(mtp_hstate_hist_[j - 1], cached_ids_[j], j, nullptr)) return false;
+  }
+  mtp_filled_ = pos;
+  return true;
+}
+
+std::vector<float> GraphModel::DraftLogits(const std::vector<float>& last_hstate,
+                                           uint32_t next_token_id, uint32_t pos) {
+  if (!ready_ || !has_mtp_ || !mtp_runner_) return {};
+
+  const uint32_t H = sp_.hidden_size;
+  const uint32_t hc = sp_.hc_count;
+  const uint32_t hcH = sp_.hc_hidden_size();
+  const uint32_t V = sp_.vocab_size;
+  const uint32_t lowrank = sp_.hc_lowrank;
+  const float eps = sp_.rms_norm_eps;
+
+  if (mtp_mixer_hc_norm_.size() < hcH ||
+      mtp_mixer_down_.size() < static_cast<size_t>(lowrank) * hcH ||
+      mtp_mixer_up_.size() < static_cast<size_t>(hcH) * lowrank) {
+    return {};
+  }
+
+  // Prime the draft layer over the prefix so the draft attends to real history
+  // (Part A.3). If history is unavailable the draft still runs, but its KV is
+  // missing prefix slots and acceptance is not meaningful.
+  PrimeMtp(pos);
+
+  std::vector<float> mtp_hstate;
+  if (!MtpStep(last_hstate, next_token_id, pos, &mtp_hstate)) return {};
+  if (pos + 1u > mtp_filled_) mtp_filled_ = pos + 1u;  // slot pos is now written
 
   // ---- MTP final mixer (identical math to Logits, mtp_mixer_*) -------------
   const size_t hcHn = mtp_hstate.size() < hcH ? mtp_hstate.size() : hcH;

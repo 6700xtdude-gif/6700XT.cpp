@@ -4,14 +4,12 @@
 //   §A.1-A.3 (fusion math, per-branch sum, own QSA KV, full-prefix, MTP mixer).
 //
 // Initializes GraphModel from the certified store with enable_mtp = true,
-// max_layers = 48, evaluates one fixed prompt at temperature=0 (argmax), then:
-//   Step 1: t1        = argmax(Logits(prompt))
-//   Step 2: d1        = DraftToken(last_hstate, t1, prompt_len)   [MTP draft]
-//   Step 3: t2_target = argmax(Logits(prompt + [t1]))             [48-layer target]
-//   Step 4: ACCEPT iff d1 == t2_target
-// Prints execution time for the MTP draft pass vs the full 48-layer target pass.
+// max_layers = 48, then greedy-decodes `steps` tokens (default 8, temperature=0).
+// The first DraftToken call primes mtp.layers.0 over the prompt (Part A.3), so
+// acceptance is measured with the draft's own prefix KV populated. At step s the
+// main model samples token s+1 and it is scored against the draft issued at s.
 //
-//   n22_mtp_probe [store_dir] [spec_path] [ple_path] [tokenizer_dir]
+//   n22_mtp_probe [store_dir] [spec_path] [ple_path] [tokenizer_dir] [prompt] [steps]
 
 #include "core/tokenizer.h"
 #include "serve/graph_model.h"
@@ -20,6 +18,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -97,48 +96,56 @@ int main(int argc, char** argv) {
     return 1;
   }
   const uint32_t prompt_len = static_cast<uint32_t>(ids.size());
-  std::printf("[mtp_probe] prompt=\"%s\" prompt_len=%u\n", prompt.c_str(), prompt_len);
+  const int steps = (argc > 6) ? std::max(1, std::atoi(argv[6])) : 8;
+  std::printf("[mtp_probe] prompt=\"%s\" prompt_len=%u steps=%d\n", prompt.c_str(), prompt_len,
+              steps);
 
-  // ---- Step 1: main model next-token prediction t1 = argmax(Logits(prompt)) -
-  const auto t1_start = std::chrono::steady_clock::now();
-  std::vector<float> logits1 = model.Logits(ids);
-  const double t1_ms = MsSince(t1_start);
-  const std::vector<float> last_hstate = model.LastHstate();  // pre-mixer hcH residual
-  const uint32_t t1 = Argmax(logits1);
-  std::printf("[mtp_probe] step1 t1=%u token=\"%s\" full_48layer_ms=%.3f\n", t1,
-              tok.Decode(std::vector<uint32_t>{t1}).c_str(), t1_ms);
+  // ---- Greedy decode; MTP drafts the token after each sampled token. --------
+  // The draft head primes mtp.layers.0 over the prefix on first use (Part A.3),
+  // so this measures acceptance with real MTP attention history, not an empty
+  // KV cache. A draft issued at step s is scored against main's token at s+1.
+  uint32_t pending = 0;
+  bool have_pending = false;
+  uint32_t drafted = 0, accepted = 0;
+  double main_ms_total = 0.0, draft_ms_total = 0.0;
+  std::vector<uint32_t> gen;
 
-  // ---- Step 2: MTP draft d1 = DraftToken(last_hstate, t1, prompt_len) -------
-  const auto d_start = std::chrono::steady_clock::now();
-  const uint32_t d1 = model.DraftToken(last_hstate, t1, prompt_len);
-  const double draft_ms = MsSince(d_start);
-  std::printf("[mtp_probe] step2 d1=%u token=\"%s\" draft_ms=%.3f\n", d1,
-              tok.Decode(std::vector<uint32_t>{d1}).c_str(), draft_ms);
+  for (int s = 0; s < steps; ++s) {
+    const auto t0 = std::chrono::steady_clock::now();
+    std::vector<float> logits = model.Logits(ids);
+    const double main_ms = MsSince(t0);
+    const uint32_t t = Argmax(logits);
 
-  // ---- Step 3: target ground truth on prompt + [t1] -------------------------
-  std::vector<uint32_t> ids2 = ids;
-  ids2.push_back(t1);
-  const auto t2_start = std::chrono::steady_clock::now();
-  std::vector<float> logits2 = model.Logits(ids2);
-  const double t2_ms = MsSince(t2_start);
-  const uint32_t t2_target = Argmax(logits2);
-  std::printf("[mtp_probe] step3 t2_target=%u token=\"%s\" full_48layer_ms=%.3f\n", t2_target,
-              tok.Decode(std::vector<uint32_t>{t2_target}).c_str(), t2_ms);
+    std::string verdict = "n/a";
+    if (have_pending) {
+      ++drafted;
+      const bool ok = (pending == t);
+      if (ok) ++accepted;
+      verdict = ok ? "ACCEPT" : "reject";
+      std::printf("[mtp_probe] step %d: draft=%u target=%u %s (draft_pos=%u main_ms=%.3f)\n", s,
+                  pending, t, verdict.c_str(), static_cast<uint32_t>(ids.size() - 1), main_ms);
+    } else {
+      std::printf("[mtp_probe] step %d: target=%u (no prior draft) main_ms=%.3f\n", s, t, main_ms);
+    }
 
-  // ---- Step 4: compare ------------------------------------------------------
-  if (d1 == t2_target) {
-    std::printf("[mtp_probe] ACCEPT: draft token matches target model ground truth!\n");
-  } else {
-    std::printf("[mtp_probe] REJECT: draft != target\n");
-    std::printf("[mtp_probe]   draft  d1=%u token=\"%s\"\n", d1,
-                tok.Decode(std::vector<uint32_t>{d1}).c_str());
-    std::printf("[mtp_probe]   target t2_target=%u token=\"%s\"\n", t2_target,
-                tok.Decode(std::vector<uint32_t>{t2_target}).c_str());
+    const std::vector<float> h = model.LastHstate();
+    ids.push_back(t);
+    gen.push_back(t);
+
+    const auto d0 = std::chrono::steady_clock::now();
+    pending = model.DraftToken(h, t, static_cast<uint32_t>(ids.size()) - 1);
+    draft_ms_total += MsSince(d0);
+    have_pending = true;
+    main_ms_total += main_ms;
   }
 
-  // ---- Timing summary: draft vs full 48-layer pass --------------------------
-  std::printf("[mtp_probe] timing draft_ms=%.3f full_48layer_ms=%.3f (step3) "
-              "full_48layer_ms=%.3f (step1)\n",
-              draft_ms, t2_ms, t1_ms);
+  std::printf("[mtp_probe] generated_ids:");
+  for (uint32_t id : gen) std::printf(" %u", id);
+  std::printf("\n[mtp_probe] generated_text=\"%s\"\n", tok.Decode(gen).c_str());
+  const double rate = drafted > 0 ? 100.0 * static_cast<double>(accepted) / drafted : 0.0;
+  std::printf("[mtp_probe] SUMMARY accepted=%u drafted=%u accept_rate_pct=%.2f "
+              "mtp_prefilled=%u main_ms=%.3f draft_ms=%.3f\n",
+              accepted, drafted, rate, model.MtpPrefilledPositions(), main_ms_total,
+              draft_ms_total);
   return 0;
 }
