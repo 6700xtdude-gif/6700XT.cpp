@@ -1,0 +1,5 @@
+﻿cmd: n22_serve --graph --speculate ... ; /health idle, greedy request, temp=0.8 request, /health (unbuffered stdout)
+health_idle: {"status":"ok","busy":false,"model":"taylormade-qwen38-flash-next","engine":"taylormade","mtp":true,"mtp_drafts":0,"mtp_accepted":0,"mtp_rate_pct":0.000000,"speculation":"off","spec_reason":"idle","last_temperature":-1.000000} temp08_usage: {"prompt_tokens":3,"completion_tokens":8,"total_tokens":8,"mtp_drafts":7,"mtp_accepted":3,"mtp_accuracy_pct":42.857143} health_after_temp08: {"status":"ok","busy":false,"model":"taylormade-qwen38-flash-next","engine":"taylormade","mtp":true,"mtp_drafts":7,"mtp_accepted":3,"mtp_rate_pct":42.857143,"speculation":"off","spec_reason":"temperature\u003e0","last_temperature":0.800000}
+[serve] MTP Draft Head loaded (speculative verify on)
+[serve] http://127.0.0.1:8199  model=taylormade-qwen38-flash-next  vocab=248044  seed=6700
+[serve] speculation skipped: temperature=0.800 (greedy only)

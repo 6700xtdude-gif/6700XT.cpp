@@ -1,9 +1,10 @@
-# Lessons from 6700XT-Afterburner applied to 6700XT.cpp (2026-11-28)
+# Lessons from local repos applied to 6700XT.cpp (2026-11-28)
 
-Read-only review of `C:\Users\6700XT\6700XT-Afterburner` (HEAD `492671a`,
-`origin` = `github.com/6700xtdude-gif/6700XT-Afterburner`), cross-checked against
-this repo's current measurements. Labels: `observed` (this machine, artifact
-exists), `documented` (their written result), `inferred`, `hypothesis`.
+Read-only review of `6700XT-Afterburner` (HEAD `492671a`), `Inkling-6700XT`,
+`rx6700xt-bench-dashboard`, and `6700xt-knowledge` (Strata logs), cross-checked
+against this repo's measurements. `github.com/6700xtdude-gif/6700XT-Afterburner`
+matches the local clone. Labels: `observed`, `documented`, `inferred`,
+`hypothesis`.
 
 ## 1. Draft horizon: K=2/3 is the sweet spot — we are still at K=1
 
@@ -100,8 +101,52 @@ same holdout bench with a long prompt.
 ## 9. Ranking
 
 1. **3-token wavefront (K=2)** — new capability + their K-sweep; est. 1.2 → 1.4x.
-2. **Context 8k at k=36** — blocks real pi sessions today; measurable.
-3. **Live WDDM sampler during benches** — cheap insurance against silent spill.
-4. Nothing else transfers without new measurements.
+2. **Prompt batching (prefill)** — Strata does 586 tok/s, we do ~6; without it an
+   8k session takes ~22 minutes regardless of KV budget. Product blocker.
+3. **Context 8k at k=36** — only worth it after prefill gets faster.
+4. **Live WDDM sampler during benches** — cheap insurance against silent spill.
+5. Nothing else transfers without new measurements.
 
-`~700 words | ~3 min read`
+## 10. Other local repos (survey, 2026-11-28)
+
+**`Inkling-6700XT`** — context/KV budget on this card (`observed` their reports):
+8k ctx + q4_0 KV + FA used **10,072-10,118 MiB dedicated, 228 MB shared**
+(`reports/smoke_test_8k_q4kv.json`); 32k used 10,615 MB with a 19,626-token
+context; a cold ~20k prompt took **3m 25s to first token**. They restate the
+10.8 GB (11,059 MB) rule and found a **mmap prompt stall** (17.48 tok/s) that
+`load_mode none` fixed. We memory-map every expert, so that stall is a live
+suspect for us too (`hypothesis`).
+
+**`rx6700xt-bench-dashboard`** — `telemetry.ps1` is a ready ADL2 + WDDM sampler
+(250 ms default: clocks, temps, power, per-process dedicated/shared, disk I/O).
+That is the live spill monitor; no new code needed, just point it at a bench.
+
+**`6700xt-knowledge` / Strata logs** — two hard lessons (`documented`):
+- **MTP drafts only run on a strictly greedy request.** Same prompt on the same
+  card: 22-27 t/s with sampling fields set (drafts `0 of 0`) vs **42-44 t/s** with
+  `temperature 0, top_p 1, presence/frequency 0, repetition 1` (drafts 74-81 of
+  96-106). The server fills model-card defaults when the client names none, which
+  silently turns speculation off.
+- **Prefill throughput separates the projects.** Strata did **586 tok/s at 11k
+  tokens** on a 35B MoE (HIP, batched prefill); our engine does one token per
+  forward at ~160 ms → **~6 tok/s**, so an 8k prompt would take ~22 minutes.
+  Context length is blocked by prefill, not by KV bytes.
+- Strata keeps **20 of 256 experts per layer in VRAM (1.46 GiB)** with the rest in
+  **pinned host memory** — the same ~8% residency ratio as our k40, but pinned
+  rather than mmap'd. `hypothesis`: `VirtualLock`/prefault could cut DDR4 stalls.
+
+**`dashboard`** — only `benchmarks.json` (llama-bench history) is worth a look.
+**Not relevant:** `Promethevs` (HIP port, no profiling data), `gs1_scanner_test`
+(barcode), `Jury_Nullification` (video), `questboard` (D&D monitor).
+
+### Cheap win taken from this survey
+
+`/health` now reports `speculation` and `spec_reason` (`idle`, `last-request-greedy`,
+`temperature>0`, `no-mtp`, `flag-not-set`) plus `last_temperature`, and the server
+logs `[serve] speculation skipped: temperature=... (greedy only)`. `observed`
+`reports/spec_gate_health_2026-11-28.log`: idle → `off/idle`; after a temp-0
+request → `on/last-request-greedy`; after temp 0.8 → `off/temperature>0` with the
+log line. `serve` also sets stdout unbuffered, because redirected logs were losing
+lines on a hard stop.
+
+`~900 words | ~4 min read`

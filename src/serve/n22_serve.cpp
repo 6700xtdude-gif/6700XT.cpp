@@ -204,6 +204,7 @@ void SendHeaders(SOCKET s, const char* status, const char* ctype) {
 }  // namespace
 
 int main(int argc, char** argv) {
+  std::setvbuf(stdout, nullptr, _IONBF, 0);  // redirected logs must survive a hard stop
   int port = 8199;
   int max_tokens_cap = 256;
   bool use_graph = false;
@@ -319,6 +320,11 @@ int main(int argc, char** argv) {
   std::atomic<bool> infer_busy{false};
   std::atomic<uint64_t> mtp_drafts_total{0};
   std::atomic<uint64_t> mtp_drafts_accepted{0};
+  // Speculation gate visibility (Afterburner/Strata lesson: sampling fields silently
+  // disable drafting). 0 = unknown, 1 = on (greedy), 2 = off (temperature > 0),
+  // 3 = off (no MTP head).
+  std::atomic<int> spec_mode{0};
+  std::atomic<float> spec_last_temp{-1.0f};
 
   struct BusyGuard {
     std::atomic<bool>& b;
@@ -383,6 +389,30 @@ int main(int argc, char** argv) {
                    ",\"mtp_rate_pct\":" + std::to_string(rate);
         }
         hresp += "}";
+        // Splice speculation state before the closing brace.
+        {
+          std::string spec_state = "off";
+          std::string spec_reason = "flag-not-set";
+          if (speculate) {
+            if (!has_mtp) {
+              spec_reason = "no-mtp";
+            } else {
+              const int m = spec_mode.load(std::memory_order_relaxed);
+              if (m == 2) {
+                spec_reason = "temperature>0";
+              } else if (m == 1) {
+                spec_state = "on";
+                spec_reason = "last-request-greedy";
+              } else {
+                spec_reason = "idle";
+              }
+            }
+          }
+          const std::string extra = ",\"speculation\":\"" + spec_state + "\",\"spec_reason\":\"" +
+                                    spec_reason + "\",\"last_temperature\":" +
+                                    std::to_string(spec_last_temp.load(std::memory_order_relaxed));
+          hresp.insert(hresp.size() - 1, extra);
+        }
         SendAll(c, hresp);
       } else if (method == "GET" && path.rfind("/v1/models", 0) == 0) {
         SendHeaders(c, "200 OK", "application/json");
@@ -408,6 +438,17 @@ int main(int argc, char** argv) {
         uint32_t req_mtp_accepted = 0;
 
         const bool spec_on = speculate && temp <= 0.0 && graph_model && graph_model->HasMtp();
+        if (speculate) {
+          spec_last_temp.store(static_cast<float>(temp));
+          if (!graph_model || !graph_model->HasMtp()) {
+            spec_mode.store(3);
+          } else if (temp > 0.0) {
+            spec_mode.store(2);
+            std::printf("[serve] speculation skipped: temperature=%.3f (greedy only)\n", temp);
+          } else {
+            spec_mode.store(1);
+          }
+        }
         SamplerConfig cfg;
         cfg.temperature = static_cast<float>(temp > 0.0 ? temp : 0.0);
         cfg.seed = 6700;
