@@ -1,0 +1,13 @@
+{
+  "tool": "Taylormade n22_m34_m2_probe",
+  "timestamp_local": "2026-11-28T13:50:23",
+  "spec_sha256": "fecd2f05b8cac3859e74726b64683cde8029adba265557f7571b61b728dd0952",
+  "i5_preflight": {"host_uptime_min": 1115.55, "vram_dedicated_mib": 511.84, "vram_shared_mib": 1.32422, "vram_under_10800_mib": true},
+  "config": {"matrices": ["linear_attn.in_proj_qkv.weight", "linear_attn.in_proj_z.weight"], "q8_weight_bytes": 44564480, "warmup": 8, "reps": 40, "seed": 6700},
+  "m1_two_passes": {"ms_per_pair": 0.2452, "ms_per_token": 0.1226, "gb_s": 363.495, "dispatches_per_pair": 4},
+  "m2_one_pass": {"ms_per_pair": 0.2051, "ms_per_token": 0.10255, "gb_s": 217.282, "dispatches_per_pair": 2},
+  "m2_v2_float4": {"ms_per_pair": 0.2005, "ms_per_token": 0.10025, "gb_s": 222.267},
+  "per_token_gain_v1_x": 1.19551,
+  "per_token_gain_v2_x": 1.22294,
+  "m2_exact_match": true
+}

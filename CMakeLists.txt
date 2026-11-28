@@ -70,6 +70,7 @@ tm_shader(SH_M2_MOE    m2_moe_router  ${CMAKE_SOURCE_DIR}/shaders/m2_moe_router.
 tm_shader(SH_M3_Q4M4   m3_gemm_q4_m4  ${CMAKE_SOURCE_DIR}/shaders/m3_gemm_q4_m4.hlsl  main cs_6_6)
 tm_shader(SH_M3_Q8M2   m3_gemm_q8_m2  ${CMAKE_SOURCE_DIR}/shaders/m3_gemm_q8_m2.hlsl  main cs_6_6)
 tm_shader(SH_M3_Q8M2V2 m3_gemm_q8_m2_v2 ${CMAKE_SOURCE_DIR}/shaders/m3_gemm_q8_m2_v2.hlsl main cs_6_6)
+tm_shader(SH_M3_Q8M4   m3_gemm_q8_m4  ${CMAKE_SOURCE_DIR}/shaders/m3_gemm_q8_m4.hlsl  main cs_6_6)
 
 # M1 — Device lock, caps, WDDM residency, Wave32 proof
 add_executable(n22_probe src/probe/main.cpp ${SH_WAVE32} ${SH_WAVEDEF})
@@ -444,9 +445,23 @@ tm_dx12_target(n22_hot_bench)
 target_compile_options(n22_hot_bench PRIVATE /arch:AVX2)
 target_link_libraries(n22_hot_bench PRIVATE bcrypt)
 
+# Q8 M=4 dense GEMM probe (chunked-prefill gate)
+add_executable(n22_gemm_m4_probe
+  src/bench/gemm_m4_probe.cpp
+  src/core/layer_runtime.cpp
+  src/core/model_spec.cpp
+  src/core/dx12_context.cpp
+  src/core/cpu_avx2_worker.cpp
+  src/pack/n22_pack.cpp
+  src/pack/n22_stream.cpp
+  ${SH_M2_F32} ${SH_M2_Q8} ${SH_M2_Q4} ${SH_M2_Q3} ${SH_M2_SWIGLU}
+  ${SH_M2_NORMS} ${SH_M2_HC} ${SH_M2_GDN} ${SH_M2_QSA} ${SH_M2_MOE} ${SH_M3_Q8M4})
+tm_dx12_target(n22_gemm_m4_probe)
+target_compile_options(n22_gemm_m4_probe PRIVATE /arch:AVX2)
+target_link_libraries(n22_gemm_m4_probe PRIVATE bcrypt)
+
 # Two-token wavefront verify: exactness vs sequential + cost ratio
-add_executable(n22_pair_probe
-  src/bench/pair_probe.cpp
+add_executable(n22_pair_probe  src/bench/pair_probe.cpp
   src/serve/graph_model.cpp
   src/core/tokenizer.cpp
   src/core/layer_runtime.cpp

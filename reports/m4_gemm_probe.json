@@ -1,0 +1,17 @@
+{
+  "tool": "Taylormade n22_gemm_m4_probe",
+  "matrix": "linear_attn.in_proj_qkv.weight",
+  "N": 10240,
+  "K": 2560,
+  "M": 4,
+  "exact": true,
+  "max_abs_err": 3.07336e-08,
+  "max_rel_err": 0.00256534,
+  "m1_4tok_ms": 0.513777,
+  "m4_4tok_ms": 0.445153,
+  "per_token_m1_ms": 0.128444,
+  "per_token_m4_ms": 0.111288,
+  "speedup": 1.15416,
+  "arm_gbs_m1": 216.847,
+  "arm_gbs_m4": 62.5691
+}
