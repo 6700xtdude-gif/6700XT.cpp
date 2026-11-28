@@ -436,14 +436,32 @@ GdnStepState TaylormadeLayerRunner::SnapshotState() const {
 void TaylormadeLayerRunner::RestoreState(const GdnStepState& s) {
   if (ltype != LayerType::LinearAttention) return;            // QSA: nothing to restore
   if (!gdn_s.res || !conv_state.res) return;
+  const uint64_t gdn_bytes = gdn_s.size, conv_bytes = conv_state.size;
   // Size must match the layer's persistent buffers exactly (no partial restore).
-  if (s.gdn_s.size() * 4ull != gdn_s.size || s.conv_state.size() * 4ull != conv_state.size) return;
+  if (s.gdn_s.size() * 4ull != gdn_bytes || s.conv_state.size() * 4ull != conv_bytes) return;
+  const uint64_t total_bytes = gdn_bytes + conv_bytes;
+  if (total_bytes == 0) return;
+
+  GpuBuffer stg = dx->CreateBuffer(total_bytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE,
+                                   D3D12_RESOURCE_STATE_GENERIC_READ);
+  if (!stg.res || !stg.mapped) return;
+  auto* dst_bytes = static_cast<uint8_t*>(stg.mapped);
+  if (gdn_bytes > 0) std::memcpy(dst_bytes, s.gdn_s.data(), static_cast<size_t>(gdn_bytes));
+  if (conv_bytes > 0) {
+    std::memcpy(dst_bytes + gdn_bytes, s.conv_state.data(), static_cast<size_t>(conv_bytes));
+  }
+
   dx->WaitIdle();  // no in-flight reads/writes before overwriting
-  // UploadImmediate transitions COPY_DEST -> UNORDERED_ACCESS after the copy.
-  dx->UploadImmediate(gdn_s, s.gdn_s.data(), s.gdn_s.size() * 4ull,
-                      D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-  dx->UploadImmediate(conv_state, s.conv_state.data(), s.conv_state.size() * 4ull,
-                      D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+  dx->BeginList();
+  dx->Transition(gdn_s, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST);
+  dx->Transition(conv_state, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST);
+  if (gdn_bytes > 0) dx->list->CopyBufferRegion(gdn_s.res.Get(), 0, stg.res.Get(), 0, gdn_bytes);
+  if (conv_bytes > 0) {
+    dx->list->CopyBufferRegion(conv_state.res.Get(), 0, stg.res.Get(), gdn_bytes, conv_bytes);
+  }
+  dx->Transition(gdn_s, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+  dx->Transition(conv_state, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+  dx->SubmitAndWait();
 }
 
 void TaylormadeLayerRunner::SnapshotStateTo(GpuBuffer& dst) {
