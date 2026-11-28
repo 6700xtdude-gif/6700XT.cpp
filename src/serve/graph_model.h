@@ -23,6 +23,10 @@
 
 namespace tmade {
 
+// Alias for the loaded .n22 container (header + TOC + blob); used for the
+// MTP globals package. Mirrors N22LoadedFile.
+using N22Package = N22LoadedFile;
+
 class GraphModel : public IModel {
  public:
   struct Config {
@@ -39,6 +43,11 @@ class GraphModel : public IModel {
     uint32_t hot_experts_per_layer = 3;
     uint32_t max_seq = 512;
     bool require_complete = true;
+
+    // --- MTP draft head (additive; off by default) ---
+    bool enable_mtp = false;
+    std::string mtp_store_dir;    // defaults to store_dir if empty
+    uint32_t mtp_hot_experts = 3;
   };
 
   ~GraphModel() override;
@@ -56,6 +65,19 @@ class GraphModel : public IModel {
   std::vector<float> Logits(const std::vector<uint32_t>& ids) override;
 
   const ModelSpec& spec() const { return sp_; }
+
+  // --- MTP draft head (Qwen4Exp 1-layer MTP; §A.1-A.3 MTP_ROLLBACK_AND_SEMANTICS) ---
+  bool HasMtp() const { return has_mtp_; }
+  // Pre-mixer hyper-connection residual [hc_hidden_size()] from the last Logits call.
+  const std::vector<float>& LastHstate() const { return last_hstate_; }
+  // MTP draft logits [vocab_size] for `next_token_id` at `pos`, given main-model
+  // pre-mixer hstate [hc_hidden_size()]. Empty when !HasMtp().
+  std::vector<float> DraftLogits(const std::vector<float>& last_hstate, uint32_t next_token_id,
+                                 uint32_t pos);
+  // Argmax over DraftLogits. 0 when !HasMtp() or logits empty.
+  uint32_t DraftToken(const std::vector<float>& last_hstate, uint32_t next_token_id, uint32_t pos);
+  // Reset persistent state (KV/GDN/PLE) for main + MTP runners.
+  void ResetState();
 
   // --- Speculative KV / GDN rollback (Part B, additive; invariant I7 preserved) ---
   //
@@ -143,6 +165,22 @@ class GraphModel : public IModel {
   std::vector<float> mixer_up_;       // [hcH, hc_lowrank]
   GpuBuffer b_final_;
   GpuBuffer b_logits_;
+
+  // Pre-mixer hyper-connection residual captured by the last Logits() call. [hcH]
+  std::vector<float> last_hstate_;
+
+  // --- MTP draft head (additive; invariant I1 preserved; no hardcoded dims) ---
+  bool has_mtp_ = false;
+  std::unique_ptr<TaylormadeLayerRunner> mtp_runner_;
+  std::unique_ptr<PackedLayerPackage> pkg_mtp_l0_;  // backs mtp_runner_->pkg
+  std::vector<float> mtp_pre_fc_norm_embedding_;    // [H]
+  std::vector<float> mtp_pre_fc_norm_hidden_;       // [hcH]
+  std::vector<float> mtp_fc_embedding_;             // [H * H] dequantized F32
+  std::vector<float> mtp_fc_hidden_;                // [H * H] dequantized F32
+  std::vector<float> mtp_mixer_hc_norm_;            // [hcH]
+  std::vector<float> mtp_mixer_down_;               // [hc_lowrank * hcH]
+  std::vector<float> mtp_mixer_up_;                 // [hcH * hc_lowrank]
+  N22Package pkg_mtp_globals_;
 
   // 1-slot pre-allocated speculative checkpoint (GPU-resident GDN via
   // CopyBufferRegion + host PLE + cached ids). Allocated once in Init.

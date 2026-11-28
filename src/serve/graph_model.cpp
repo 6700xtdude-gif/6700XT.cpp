@@ -61,6 +61,14 @@ bool ReadI64N22Record(const N22LoadedFile& f, const std::string& name, std::vect
   return true;
 }
 
+// RMSNorm: x * rsqrt(mean(x^2) + eps) * (1 + w). Matches m2_norms / Logits mixer.
+void RmsNorm(const float* x, size_t n, const float* w, float eps, float* out) {
+  float ss = 0.0f;
+  for (size_t i = 0; i < n; ++i) ss += x[i] * x[i];
+  const float inv = 1.0f / std::sqrt(ss / static_cast<float>(n) + eps);
+  for (size_t i = 0; i < n; ++i) out[i] = x[i] * inv * (1.0f + w[i]);
+}
+
 std::string FindExistingFile(const std::string& dir_a, const std::string& dir_b,
                              const std::vector<std::string>& names) {
   for (const auto& dir : {dir_a, dir_b}) {
@@ -143,9 +151,12 @@ bool GraphModel::Init(const Config& cfg, std::string& err) {
   name_ = cfg.name;
   ready_ = false;
   has_ple_ = false;
+  has_mtp_ = false;
   ple_layer_idx_ = 0xFFFFFFFFu;
   pkgs_.clear();
   runners_.clear();
+  mtp_runner_.reset();
+  pkg_mtp_l0_.reset();
   embed_.clear();
   cached_ids_.clear();
   cached_ple_ctx_.clear();
@@ -423,6 +434,79 @@ bool GraphModel::InitFromStore(const Config& cfg, std::string& err) {
     for (auto& r : runners_) r->UploadHyper(hyper_zero);
   }
 
+  // --- MTP draft head (additive; off by default) ---------------------------
+  has_mtp_ = false;
+  mtp_runner_.reset();
+  pkg_mtp_l0_.reset();
+  {
+    const std::string mtp_dir = cfg.mtp_store_dir.empty() ? cfg.store_dir : cfg.mtp_store_dir;
+    const std::string mtp_globals_path =
+        FindExistingFile(mtp_dir, cfg.stripe_dir, {"mtp_globals.n22"});
+    const std::string mtp_l0_path =
+        FindExistingFile(mtp_dir, cfg.stripe_dir, {"mtp_layer0.n22"});
+    const bool mtp_files_present = !mtp_globals_path.empty() && !mtp_l0_path.empty();
+    if (cfg.enable_mtp || mtp_files_present) {
+      if (!mtp_files_present) {
+        err = "enable_mtp set but mtp_globals.n22 / mtp_layer0.n22 not found in " + mtp_dir;
+        return false;
+      }
+      if (!LoadN22File(mtp_globals_path, pkg_mtp_globals_, err, kN22LoadMaxBytes,
+                       cfg.require_complete)) {
+        return false;
+      }
+      const bool ok =
+          DequantizeN22Record(pkg_mtp_globals_, "pre_fc_norm_embedding.weight",
+                              mtp_pre_fc_norm_embedding_, err) &&
+          DequantizeN22Record(pkg_mtp_globals_, "pre_fc_norm_hidden.weight",
+                              mtp_pre_fc_norm_hidden_, err) &&
+          DequantizeN22Record(pkg_mtp_globals_, "fc_embedding.weight", mtp_fc_embedding_, err) &&
+          DequantizeN22Record(pkg_mtp_globals_, "fc_hidden.weight", mtp_fc_hidden_, err) &&
+          DequantizeN22Record(pkg_mtp_globals_, "hyper_connection_mixer.hc_norm.weight",
+                              mtp_mixer_hc_norm_, err) &&
+          DequantizeN22Record(pkg_mtp_globals_,
+                              "hyper_connection_mixer.input_mix_weight_down.weight",
+                              mtp_mixer_down_, err) &&
+          DequantizeN22Record(pkg_mtp_globals_,
+                              "hyper_connection_mixer.input_mix_weight_up.weight",
+                              mtp_mixer_up_, err);
+      if (!ok) return false;
+
+      // Discover present experts in mtp_layer0.n22; hot set = first N (sorted).
+      N22FileReader peek;
+      if (!peek.Open(mtp_l0_path, err, cfg.require_complete)) return false;
+      std::vector<uint32_t> present_exps;
+      const std::string exp_pfx = "mlp.experts.gate_up_proj.";
+      for (const auto& e : peek.Entries()) {
+        const std::string nm(e.name, strnlen(e.name, sizeof(e.name)));
+        if (nm.rfind(exp_pfx, 0) == 0) {
+          present_exps.push_back(static_cast<uint32_t>(std::stoul(nm.substr(exp_pfx.size()))));
+        }
+      }
+      std::sort(present_exps.begin(), present_exps.end());
+      std::vector<uint32_t> hot_ids;
+      for (uint32_t i = 0; i < present_exps.size() && i < cfg.mtp_hot_experts; ++i) {
+        hot_ids.push_back(present_exps[i]);
+      }
+
+      pkg_mtp_l0_ = std::make_unique<PackedLayerPackage>();
+      if (!LoadPackedLayerFromN22(dx_, sp_, mtp_l0_path, hot_ids, *pkg_mtp_l0_, err,
+                                  cfg.require_complete)) {
+        return false;
+      }
+      mtp_runner_ = std::make_unique<TaylormadeLayerRunner>();
+      if (!mtp_runner_->Init(&dx_, &cpu_, sp_, LayerType::IndexedAttention, pkg_mtp_l0_.get(),
+                             hot_ids, cfg.max_seq)) {
+        err = "TaylormadeLayerRunner::Init failed on mtp_layer0";
+        return false;
+      }
+      {
+        std::vector<float> hyper_zero(sp_.hc_hidden_size(), 0.0f);
+        mtp_runner_->UploadHyper(hyper_zero);
+      }
+      has_mtp_ = true;
+    }
+  }
+
   EnsureCheckpointSlot();
   ready_ = true;
   return true;
@@ -503,14 +587,7 @@ std::vector<float> GraphModel::ForwardHidden(const std::vector<uint32_t>& ids) {
       std::equal(cached_ids_.begin(), cached_ids_.end(), ids.begin());
 
   if (!can_continue) {
-    for (auto& r : runners_) r->ResetState();
-    if (has_ple_) {
-      ple_layer_.ResetState();
-      cached_ple_ctx_.assign(ple_indexer_.Config().context_len(), EosId());
-    } else {
-      cached_ple_ctx_.clear();
-    }
-    cached_ids_.clear();
+    ResetState();
   }
 
   if (ids.empty()) return EmbedRow(0u);
@@ -595,6 +672,20 @@ std::vector<float> GraphModel::ForwardHidden(const std::vector<uint32_t>& ids) {
   return hstate;
 }
 
+void GraphModel::ResetState() {
+  for (auto& r : runners_) {
+    if (r) r->ResetState();
+  }
+  if (has_ple_) {
+    ple_layer_.ResetState();
+    cached_ple_ctx_.assign(ple_indexer_.Config().context_len(), EosId());
+  } else {
+    cached_ple_ctx_.clear();
+  }
+  cached_ids_.clear();
+  if (has_mtp_ && mtp_runner_) mtp_runner_->ResetState();
+}
+
 std::vector<float> GraphModel::Logits(const std::vector<uint32_t>& ids) {
   const uint32_t H = sp_.hidden_size;
   const uint32_t V = sp_.vocab_size;
@@ -603,6 +694,7 @@ std::vector<float> GraphModel::Logits(const std::vector<uint32_t>& ids) {
   if (!ready_) return out;
 
   std::vector<float> hstate = ForwardHidden(ids);
+  last_hstate_ = hstate;  // pre-mixer hcH residual for MTP draft head
 
   // Global hyper-connection mixer (Qwen4ExpTextGatedResidual, use_combine=False):
   // grouped RMSNorm, low-rank gate, then mean over the four branches directly into lm_head.
@@ -662,6 +754,148 @@ std::vector<float> GraphModel::Logits(const std::vector<uint32_t>& ids) {
   dx_.SubmitAndWait();
   dx_.ReadbackImmediate(b_logits_, out.data(), V * 4ull);
   return out;
+}
+
+// --- MTP draft head (§A.1-A.3; Qwen4ExpForCausalLMMTP semantics) ------------
+
+std::vector<float> GraphModel::DraftLogits(const std::vector<float>& last_hstate,
+                                           uint32_t next_token_id, uint32_t pos) {
+  if (!ready_ || !has_mtp_ || !mtp_runner_) return {};
+
+  const uint32_t H = sp_.hidden_size;        // hidden_size
+  const uint32_t hc = sp_.hc_count;          // hyper-connection branch count
+  const uint32_t hcH = sp_.hc_hidden_size(); // hc_count * hidden_size
+  const uint32_t V = sp_.vocab_size;         // vocab_size
+  const uint32_t lowrank = sp_.hc_lowrank;   // hc_lowrank
+  const float eps = sp_.rms_norm_eps;
+
+  // Inputs must be full-width; pad/trim defensively rather than read OOB.
+  if (last_hstate.size() < hcH) return {};
+  if (mtp_pre_fc_norm_embedding_.size() < H || mtp_pre_fc_norm_hidden_.size() < hcH ||
+      mtp_fc_embedding_.size() < static_cast<size_t>(H) * H ||
+      mtp_fc_hidden_.size() < static_cast<size_t>(H) * H ||
+      mtp_mixer_hc_norm_.size() < hcH ||
+      mtp_mixer_down_.size() < static_cast<size_t>(lowrank) * hcH ||
+      mtp_mixer_up_.size() < static_cast<size_t>(hcH) * lowrank) {
+    return {};
+  }
+
+  // ---- Fusion (§A.1.1, §A.2): e' + h'_s per branch, summed -----------------
+  // e = EmbedRow(next_token_id) -> first H floats (token embedding; shared table).
+  std::vector<float> e_full = EmbedRow(next_token_id);
+  if (e_full.size() < H) return {};
+  const float* e = e_full.data();  // first H floats are the token embedding
+
+  // e_n = RMSNorm(e ; pre_fc_norm_embedding[H])
+  std::vector<float> e_norm(H, 0.0f);
+  RmsNorm(e, H, mtp_pre_fc_norm_embedding_.data(), eps, e_norm.data());
+  // e' = e_n @ fc_embedding^T   [H] (fc_embedding [H,H] row-major [out,in])
+  std::vector<float> e_proj(H, 0.0f);
+  for (uint32_t o = 0; o < H; ++o) {
+    const float* row = mtp_fc_embedding_.data() + static_cast<size_t>(o) * H;
+    float acc = 0.0f;
+    for (uint32_t i = 0; i < H; ++i) acc += e_norm[i] * row[i];
+    e_proj[o] = acc;
+  }
+
+  // h_n = RMSNorm(h ; pre_fc_norm_hidden[hcH]) SINGLE group over all hcH
+  std::vector<float> h_norm(hcH, 0.0f);
+  RmsNorm(last_hstate.data(), hcH, mtp_pre_fc_norm_hidden_.data(), eps, h_norm.data());
+
+  // R_s = e' + h'_s ; h'_s = h_n[s] @ fc_hidden^T per branch, shared weights.
+  std::vector<float> R(hcH, 0.0f);
+  for (uint32_t s = 0; s < hc; ++s) {
+    const float* hs = h_norm.data() + static_cast<size_t>(s) * H;
+    float* rs = R.data() + static_cast<size_t>(s) * H;
+    for (uint32_t o = 0; o < H; ++o) {
+      const float* row = mtp_fc_hidden_.data() + static_cast<size_t>(o) * H;
+      float acc = 0.0f;
+      for (uint32_t i = 0; i < H; ++i) acc += hs[i] * row[i];
+      rs[o] = e_proj[o] + acc;  // per-branch broadcast sum
+    }
+  }
+
+  // ---- MTP QSA layer (LayerType::IndexedAttention), own KV cache -----------
+  mtp_runner_->UploadHyper(R);
+  dx_.BeginList();
+  mtp_runner_->EmitDenseAndRouter(pos);
+  dx_.SubmitAndWait();
+  RoutingInfo ri = mtp_runner_->ReadRouting();
+  mtp_runner_->BeginExpertPass(ri);
+  dx_.BeginList();
+  mtp_runner_->EmitExpertPass();
+  dx_.SubmitAndWait();
+  mtp_runner_->WaitExperts();
+  dx_.BeginList();
+  mtp_runner_->EmitResidualCombine(true);
+  dx_.SubmitAndWait();
+  std::vector<float> mtp_hstate = mtp_runner_->ReadHyper();
+
+  // ---- MTP final mixer (identical math to Logits, mtp_mixer_*) -------------
+  const size_t hcHn = mtp_hstate.size() < hcH ? mtp_hstate.size() : hcH;
+  std::vector<float> hn(hcH, 0.0f);
+  for (uint32_t base = 0; base + H <= hcHn; base += H) {
+    float ss = 0.0f;
+    for (uint32_t d = 0; d < H; ++d) ss += mtp_hstate[base + d] * mtp_hstate[base + d];
+    const float inv_n = 1.0f / std::sqrt(ss / static_cast<float>(H) + eps);
+    for (uint32_t d = 0; d < H; ++d) {
+      hn[base + d] =
+          mtp_hstate[base + d] * inv_n * (1.0f + mtp_mixer_hc_norm_[base + d]);
+    }
+  }
+  // low[r] = silu((mtp_mixer_down_ @ hn)[r] / hc)   [lowrank]
+  std::vector<float> low(lowrank, 0.0f);
+  for (uint32_t r = 0; r < lowrank; ++r) {
+    const float* row = mtp_mixer_down_.data() + static_cast<size_t>(r) * hcH;
+    float acc = 0.0f;
+    for (uint32_t i = 0; i < hcH; ++i) acc += row[i] * hn[i];
+    low[r] = acc / static_cast<float>(hc);
+    low[r] = low[r] / (1.0f + std::exp(-low[r]));  // silu
+  }
+  // gate[i] = sigmoid((mtp_mixer_up_ @ low)[i])    [hcH]
+  std::vector<float> gate(hcH, 0.0f);
+  for (uint32_t r = 0; r < hcH; ++r) {
+    const float* row = mtp_mixer_up_.data() + static_cast<size_t>(r) * lowrank;
+    float acc = 0.0f;
+    for (uint32_t i = 0; i < lowrank; ++i) acc += row[i] * low[i];
+    gate[r] = 1.0f / (1.0f + std::exp(-acc));
+  }
+  // h[d] = mean_s gate[s*H+d] * hn[s*H+d]          [H]
+  std::vector<float> h(H, 0.0f);
+  for (uint32_t d = 0; d < H; ++d) {
+    float acc = 0.0f;
+    for (uint32_t b = 0; b < hc; ++b) acc += gate[b * H + d] * hn[b * H + d];
+    h[d] = acc / static_cast<float>(hc);
+  }
+
+  // ---- Logits via shared lm_head (GEMV into b_final_ -> b_logits_) ---------
+  dx_.UploadImmediate(b_final_, h.data(), H * 4ull);
+  const auto& mv = pkg_globals_.gpu_views.at("lm_head.weight");
+  ID3D12PipelineState* pso = (mv.q == QuantType::F32)    ? dx_.pso_gemv_f32.Get()
+                           : (mv.q == QuantType::Q8_G32) ? dx_.pso_gemv_q8.Get()
+                           : (mv.q == QuantType::Q4_G32) ? dx_.pso_gemv_q4.Get()
+                                                         : dx_.pso_gemv_q3.Get();
+  dx_.BeginList();
+  dx_.list->SetPipelineState(pso);
+  uint32_t c[4] = {mv.rows, mv.cols, mv.cols / 32u, 0u};
+  dx_.list->SetComputeRoot32BitConstants(0, 4, c, 0);
+  dx_.list->SetComputeRootShaderResourceView(1, mv.w_va);
+  dx_.list->SetComputeRootShaderResourceView(2, (mv.q == QuantType::F32) ? mv.w_va : mv.s_va);
+  dx_.list->SetComputeRootShaderResourceView(3, b_final_.va);
+  dx_.list->SetComputeRootUnorderedAccessView(9, b_logits_.va);
+  dx_.list->Dispatch((mv.rows + 31u) / 32u, 1, 1);
+  dx_.SubmitAndWait();
+  std::vector<float> logits(V, 0.0f);
+  dx_.ReadbackImmediate(b_logits_, logits.data(), V * 4ull);
+  return logits;
+}
+
+uint32_t GraphModel::DraftToken(const std::vector<float>& last_hstate, uint32_t next_token_id,
+                                uint32_t pos) {
+  std::vector<float> logits = DraftLogits(last_hstate, next_token_id, pos);
+  if (logits.empty()) return 0u;
+  const auto it = std::max_element(logits.begin(), logits.end());
+  return static_cast<uint32_t>(it - logits.begin());
 }
 
 // --- Speculative KV / GDN rollback (Part B) ---------------------------------
@@ -755,6 +989,7 @@ void GraphModel::Truncate(uint32_t pos) {
   dx_.WaitIdle();
   cpu_.WaitBatch();
   for (auto& r : runners_) r->Truncate(pos);
+  if (has_mtp_ && mtp_runner_) mtp_runner_->Truncate(pos);  // MTP QSA rolls back too
   if (cached_ids_.size() > pos) cached_ids_.resize(pos);
 }
 

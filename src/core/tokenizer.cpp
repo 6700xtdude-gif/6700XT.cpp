@@ -179,7 +179,10 @@ bool Tokenizer::Load(const std::string& dir, std::string& err) {
   for (const auto& ln : lines) {
     size_t tab = ln.rfind('\t');
     if (tab == std::string::npos) continue;
-    specials_.emplace(ln.substr(0, tab), static_cast<uint32_t>(std::stoul(ln.substr(tab + 1))));
+    const uint32_t id = static_cast<uint32_t>(std::stoul(ln.substr(tab + 1)));
+    specials_.emplace(ln.substr(0, tab), id);
+    if (id_to_token_.size() <= id) id_to_token_.resize(id + 1);  // render specials in Decode()
+    id_to_token_[id] = ln.substr(0, tab);
   }
 
   if (vocab_.empty() || merges_.empty()) {
