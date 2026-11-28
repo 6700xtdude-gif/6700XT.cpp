@@ -419,27 +419,43 @@ void CompareVecs(const std::vector<float>& got, const std::vector<float>& ref, d
 
 bool CheckInvariantI1(std::string& detail) {
   const std::vector<std::string> dirs = {"src/core", "src/pack", "src/io", "src/tools", "shaders"};
-  const std::vector<std::string> forbidden = {"2560", "10240", "6144", "248320", "2764800"};
+  const std::vector<std::string> forbidden = {
+      "2560", "10240", "6144", "248320", "2764800", "2500012", "320001536"};
+  size_t files_scanned = 0;
   for (const auto& dir : dirs) {
-    if (!fs::exists(dir)) continue;
+    if (!fs::exists(dir)) {
+      detail = "missing audited directory: " + dir;
+      return false;
+    }
+    size_t dir_files = 0;
     for (const auto& ent : fs::directory_iterator(dir)) {
+      if (!ent.is_regular_file()) continue;
       std::string fname = ent.path().filename().string();
       if (dir == "shaders" && fname.rfind("m2_", 0) != 0) continue;
+      ++dir_files;
+      ++files_scanned;
       std::ifstream ifs(ent.path());
       std::string line;
       int ln = 0;
       while (std::getline(ifs, line)) {
         ++ln;
+        const size_t cpos = line.find("//");
+        const std::string code = (cpos != std::string::npos) ? line.substr(0, cpos) : line;
         for (const auto& tok : forbidden) {
-          if (line.find(tok) != std::string::npos) {
+          if (code.find(tok) != std::string::npos) {
             detail = ent.path().string() + ":" + std::to_string(ln) + " contains '" + tok + "'";
             return false;
           }
         }
       }
     }
+    if (dir_files == 0) {
+      detail = "no audited files in: " + dir;
+      return false;
+    }
   }
-  detail = "0 hardcoded model constants in src/core, src/pack, src/io, src/tools, shaders/m2_*.hlsl";
+  detail = "0 hardcoded model constants across " + std::to_string(files_scanned) +
+           " files in src/core, src/pack, src/io, src/tools, shaders/m2_*.hlsl";
   return true;
 }
 
@@ -995,10 +1011,11 @@ int wmain(int argc, wchar_t** argv) {
 
   bool all_suites = gate_i1;
   for (const auto& s : suites) all_suites = all_suites && s.pass;
+  // Review 2 finding #4 closed: all_m2_gates_pass covers suites, I1, K2, and I5 VRAM headroom.
+  bool all_m2_gates = all_suites && k2_cpu_helps && vram_under_10800;
 
   // TAYLORMADE-QUANT-001: pre-registered gates, computed across suites after all cells
-  // have run. Kept separate from all_m2_gates_pass: fixing that aggregate is review-2
-  // finding #4 and is not part of this measurement.
+  // have run (kept distinct from M2 suite aggregate).
   auto find_suite = [&](const std::string& name) -> const SuiteRes* {
     for (const auto& s : suites) if (s.name == name) return &s;
     return nullptr;
@@ -1109,11 +1126,12 @@ int wmain(int argc, wchar_t** argv) {
      << "    \"cpu_concurrent_gb_s\": " << cpu_concurrent_gb_s << ",\n"
      << "    \"gpu_concurrent_gb_s\": " << gpu_concurrent_gb_s << "\n"
      << "  },\n"
-     << "  \"all_m2_gates_pass\": " << (all_suites ? "true" : "false") << "\n"
+     << "  \"all_suites_pass\": " << (all_suites ? "true" : "false") << ",\n"
+     << "  \"all_m2_gates_pass\": " << (all_m2_gates ? "true" : "false") << "\n"
      << "}\n";
 
-  printf("\n  => %s (%s)\n", all_suites ? "ALL M2 GATES PASS" : "M2 GATE FAILED", out_path.c_str());
-  return all_suites ? 0 : 3;
+  printf("\n  => %s (%s)\n", all_m2_gates ? "ALL M2 GATES PASS" : "M2 GATE FAILED", out_path.c_str());
+  return all_m2_gates ? 0 : 3;
   } catch (const std::exception& ex) {
     fprintf(stderr, "UNCAUGHT EXCEPTION: %s\n", ex.what());
     return 99;

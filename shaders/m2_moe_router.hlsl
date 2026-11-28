@@ -22,7 +22,11 @@ cbuffer MoeParams : register(b0)
     uint g_expert_mask; // mode0: 1 if SharedGate holds a 0/1 expert-availability mask
 };
 
-groupshared float s_probs[1024];
+#ifndef TM_MOE_MAX_EXPERTS
+#define TM_MOE_MAX_EXPERTS 1024
+#endif
+
+groupshared float s_probs[TM_MOE_MAX_EXPERTS];
 
 [WaveSize(32)]
 [numthreads(256, 1, 1)]

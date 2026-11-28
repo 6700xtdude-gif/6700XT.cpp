@@ -289,6 +289,31 @@ bool TaylormadeLayerRunner::Init(Dx12Context* d, CpuAvx2Worker* c, const ModelSp
                  kN22QsaMaxSeq);
     return false;
   }
+  if (sp.num_experts == 0 || sp.num_experts > kN22MoeMaxExperts) {
+    std::fprintf(stderr, "[layer] invalid num_experts %u (must be 1..%u)\n", sp.num_experts,
+                 kN22MoeMaxExperts);
+    return false;
+  }
+  if (lt == LayerType::IndexedAttention) {
+    if (sp.head_dim == 0 || sp.head_dim > kN22QsaMaxHeadDim) {
+      std::fprintf(stderr, "[layer] invalid head_dim %u (must be 1..%u)\n", sp.head_dim,
+                   kN22QsaMaxHeadDim);
+      return false;
+    }
+    if (sp.indexer_head_dim == 0 || sp.indexer_head_dim > kN22QsaMaxIndexerHeadDim) {
+      std::fprintf(stderr, "[layer] invalid indexer_head_dim %u (must be 1..%u)\n",
+                   sp.indexer_head_dim, kN22QsaMaxIndexerHeadDim);
+      return false;
+    }
+    if (static_cast<uint64_t>(sp.indexer_n_heads) * sp.indexer_head_dim >
+        kN22QsaIndexerFloats) {
+      std::fprintf(stderr,
+                   "[layer] indexer floats %llu exceeds shader LDS capacity (%u)\n",
+                   static_cast<unsigned long long>(sp.indexer_n_heads) * sp.indexer_head_dim,
+                   kN22QsaIndexerFloats);
+      return false;
+    }
+  }
   for (uint32_t id : hot_gpu_ids) is_gpu_expert[id] = true;
 
   auto mk = [&](uint64_t elems, uint64_t elem_sz = 4, bool uav = true) {

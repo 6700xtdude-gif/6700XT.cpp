@@ -46,6 +46,9 @@ cbuffer QsaParams : register(b0)
 #ifndef TM_QSA_INDEXER_FLOATS
 #define TM_QSA_INDEXER_FLOATS 512
 #endif
+#ifndef TM_QSA_MAX_INDEXER_HEAD_DIM
+#define TM_QSA_MAX_INDEXER_HEAD_DIM 128
+#endif
 
 groupshared float s_buf[TM_QSA_MAX_HEAD_DIM];
 groupshared float s_wave[8];
@@ -200,7 +203,7 @@ void main(uint3 gtid : SV_GroupThreadID, uint3 gid : SV_GroupID)
             float inv_sqrt_d = rsqrt(float(g_ihd));
             uint half_r = g_rdim >> 1u;
             for (uint b = 0u; b < n_blk; ++b) {
-                float bk_raw[128];
+                float bk_raw[TM_QSA_MAX_INDEXER_HEAD_DIM];
                 float sq = 0.0f;
                 for (uint d = 0u; d < g_ihd; ++d) {
                     float acc = 0.0f;
@@ -210,7 +213,7 @@ void main(uint3 gtid : SV_GroupThreadID, uint3 gid : SV_GroupID)
                     sq += avg * avg;
                 }
                 float inv = rsqrt(sq / float(g_ihd) + g_eps);
-                float bk[128];
+                float bk[TM_QSA_MAX_INDEXER_HEAD_DIM];
                 for (uint d2 = 0u; d2 < g_ihd; ++d2) bk_raw[d2] *= inv * (1.0f + IdxKNW[d2]);
                 uint b_pos = b * g_comp;
                 for (uint d3 = 0u; d3 < g_ihd; ++d3) {

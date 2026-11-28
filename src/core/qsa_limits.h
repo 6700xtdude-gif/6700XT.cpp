@@ -21,6 +21,12 @@
 #ifndef TM_QSA_INDEXER_FLOATS
 #define TM_QSA_INDEXER_FLOATS 512
 #endif
+#ifndef TM_QSA_MAX_INDEXER_HEAD_DIM
+#define TM_QSA_MAX_INDEXER_HEAD_DIM 128
+#endif
+#ifndef TM_MOE_MAX_EXPERTS
+#define TM_MOE_MAX_EXPERTS 1024
+#endif
 
 namespace tmade {
 
@@ -29,5 +35,7 @@ constexpr uint32_t kN22QsaMaxSeq = TM_QSA_MAX_SEQ;
 // Mode 1 (indexer) keeps one score per block, so it reaches max_seq / compress.
 constexpr uint32_t kN22QsaMaxHeadDim = TM_QSA_MAX_HEAD_DIM;
 constexpr uint32_t kN22QsaIndexerFloats = TM_QSA_INDEXER_FLOATS;
+constexpr uint32_t kN22QsaMaxIndexerHeadDim = TM_QSA_MAX_INDEXER_HEAD_DIM;
+constexpr uint32_t kN22MoeMaxExperts = TM_MOE_MAX_EXPERTS;
 
 }  // namespace tmade

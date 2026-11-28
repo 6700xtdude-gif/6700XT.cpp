@@ -14,9 +14,13 @@ message(STATUS "Taylormade: dxc = ${DXC_EXE}")
 set(TM_QSA_MAX_SEQ 4096 CACHE STRING "QSA attention: max sequence length held in LDS")
 set(TM_QSA_MAX_HEAD_DIM 256 CACHE STRING "QSA attention: max head dim held in LDS")
 set(TM_QSA_INDEXER_FLOATS 512 CACHE STRING "QSA indexer: heads * head dim")
+set(TM_QSA_MAX_INDEXER_HEAD_DIM 128 CACHE STRING "QSA indexer: max indexer head dim per thread")
+set(TM_MOE_MAX_EXPERTS 1024 CACHE STRING "MoE router: max experts held in LDS")
 add_compile_definitions(TM_QSA_MAX_SEQ=${TM_QSA_MAX_SEQ}
                         TM_QSA_MAX_HEAD_DIM=${TM_QSA_MAX_HEAD_DIM}
-                        TM_QSA_INDEXER_FLOATS=${TM_QSA_INDEXER_FLOATS})
+                        TM_QSA_INDEXER_FLOATS=${TM_QSA_INDEXER_FLOATS}
+                        TM_QSA_MAX_INDEXER_HEAD_DIM=${TM_QSA_MAX_INDEXER_HEAD_DIM}
+                        TM_MOE_MAX_EXPERTS=${TM_MOE_MAX_EXPERTS})
 
 set(TM_GEN ${CMAKE_BINARY_DIR}/generated)
 file(MAKE_DIRECTORY ${TM_GEN})
@@ -57,8 +61,10 @@ tm_shader(SH_M2_HC     m2_hc_residual ${CMAKE_SOURCE_DIR}/shaders/m2_hc_residual
 tm_shader(SH_M2_GDN    m2_gdn_decode  ${CMAKE_SOURCE_DIR}/shaders/m2_gdn_decode.hlsl  main cs_6_6)
 tm_shader(SH_M2_QSA    m2_qsa_attn    ${CMAKE_SOURCE_DIR}/shaders/m2_qsa_attn.hlsl    main cs_6_6
   -DTM_QSA_MAX_SEQ=${TM_QSA_MAX_SEQ} -DTM_QSA_MAX_HEAD_DIM=${TM_QSA_MAX_HEAD_DIM}
-  -DTM_QSA_INDEXER_FLOATS=${TM_QSA_INDEXER_FLOATS})
-tm_shader(SH_M2_MOE    m2_moe_router  ${CMAKE_SOURCE_DIR}/shaders/m2_moe_router.hlsl  main cs_6_6)
+  -DTM_QSA_INDEXER_FLOATS=${TM_QSA_INDEXER_FLOATS}
+  -DTM_QSA_MAX_INDEXER_HEAD_DIM=${TM_QSA_MAX_INDEXER_HEAD_DIM})
+tm_shader(SH_M2_MOE    m2_moe_router  ${CMAKE_SOURCE_DIR}/shaders/m2_moe_router.hlsl  main cs_6_6
+  -DTM_MOE_MAX_EXPERTS=${TM_MOE_MAX_EXPERTS})
 
 # M3 Shaders
 tm_shader(SH_M3_Q4M4   m3_gemm_q4_m4  ${CMAKE_SOURCE_DIR}/shaders/m3_gemm_q4_m4.hlsl  main cs_6_6)

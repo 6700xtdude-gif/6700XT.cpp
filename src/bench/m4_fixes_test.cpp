@@ -14,6 +14,7 @@
 #include "core/dx12_context.h"
 #include "core/layer_runtime.h"
 #include "core/model_spec.h"
+#include "core/qsa_limits.h"
 #include "io/safetensors.h"
 #include "pack/n22_pack.h"
 #include "pack/n22_stream.h"
@@ -384,6 +385,34 @@ int main() {
                       "Init refuses a PLE layer with no ple_path (no silent 28.5% drop)");
     } else {
       std::printf("[m4fix] SKIP PLE-required check (synthetic store missing)\n");
+    }
+  }
+
+  // ---------------------------------------------------------------- 8. Shader LDS capacity guards
+  {
+    ModelSpec base_sp;
+    std::string lerr;
+    Dx12Context dx_lim;
+    if (LoadModelSpec("specs/synthetic_tiny.model_spec.json", base_sp, lerr) &&
+        dx_lim.Init(64ull * 1024 * 1024, lerr)) {
+      CpuAvx2Worker cpu_lim(1);
+      PackedLayerPackage dummy_pkg;
+
+      ModelSpec bad_exp = base_sp;
+      bad_exp.num_experts = kN22MoeMaxExperts + 1u;
+      TaylormadeLayerRunner r_exp;
+      all_ok &= Check(!r_exp.Init(&dx_lim, &cpu_lim, bad_exp, LayerType::LinearAttention,
+                                  &dummy_pkg, {}, 64),
+                      "LayerRunner::Init rejects num_experts > kN22MoeMaxExperts");
+
+      ModelSpec bad_ihd = base_sp;
+      bad_ihd.indexer_head_dim = kN22QsaMaxIndexerHeadDim + 1u;
+      TaylormadeLayerRunner r_ihd;
+      all_ok &= Check(!r_ihd.Init(&dx_lim, &cpu_lim, bad_ihd, LayerType::IndexedAttention,
+                                  &dummy_pkg, {}, 64),
+                      "LayerRunner::Init rejects QSA indexer_head_dim > kN22QsaMaxIndexerHeadDim");
+    } else {
+      all_ok &= Check(false, "Load synthetic_tiny spec + DX12 for shader capacity checks");
     }
   }
 
