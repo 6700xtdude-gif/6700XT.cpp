@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
@@ -196,12 +197,17 @@ std::vector<ChatMsg> ParseMessages(const std::string& body) {
   return msgs;
 }
 
-std::string BuildChatPrompt(const std::vector<ChatMsg>& msgs) {
+std::string BuildChatPrompt(const std::vector<ChatMsg>& msgs, bool no_think) {
   std::string p;
   for (const auto& m : msgs) {
     p += "<|im_start|>" + m.role + "\n" + m.content + "<|im_end|>\n";
   }
   p += "<|im_start|>assistant\n";
+  if (no_think) {
+    // Qwen3-style empty reasoning block: the model answers instead of spending
+    // the token budget inside <think.
+    p += "<think\n\n</think\n\n";
+  }
   return p;
 }
 
@@ -246,12 +252,20 @@ bool DecodeChunked(const std::string& in, std::string& out, bool& complete) {
   }
 }
 
-void SendAll(SOCKET s, const std::string& data) {  size_t sent = 0;
+bool SendAll(SOCKET s, const std::string& data) {
+  size_t sent = 0;
   while (sent < data.size()) {
     int n = send(s, data.data() + sent, static_cast<int>(data.size() - sent), 0);
-    if (n <= 0) return;
+    if (n <= 0) return false;
     sent += static_cast<size_t>(n);
   }
+  return true;
+}
+
+// Monotonic milliseconds, for phase timing that survives a wall-clock jump.
+double NowMs() {
+  using namespace std::chrono;
+  return duration<double, std::milli>(steady_clock::now().time_since_epoch()).count();
 }
 
 void SendHeaders(SOCKET s, const char* status, const char* ctype) {
@@ -268,6 +282,7 @@ int main(int argc, char** argv) {
   int max_tokens_cap = 256;
   bool use_graph = false;
   bool speculate = false;
+  bool no_think = false;
   tmade::GraphModel::Config gc;
   for (int i = 1; i < argc; ++i) {
     if (std::strcmp(argv[i], "--max-tokens") == 0 && i + 1 < argc) {
@@ -300,6 +315,8 @@ int main(int argc, char** argv) {
       gc.require_complete = false;
     } else if (std::strcmp(argv[i], "--mtp") == 0 || std::strcmp(argv[i], "--speculative") == 0) {
       gc.enable_mtp = true;
+    } else if (std::strcmp(argv[i], "--no-think") == 0) {
+      no_think = true;  // force an empty reasoning block (fast answers)
     } else if (std::strcmp(argv[i], "--speculate") == 0) {
       // Experimental: verify each draft and emit it on accept. Greedy only
       // (temperature <= 0). Slower than plain decode until the verify forward
@@ -502,7 +519,7 @@ int main(int argc, char** argv) {
         std::lock_guard<std::mutex> lk(infer_mtx);
         BusyGuard guard(infer_busy);
         auto msgs = ParseMessages(body);
-        std::string prompt = BuildChatPrompt(msgs);
+        std::string prompt = BuildChatPrompt(msgs, no_think);
         auto ids = tok.Encode(prompt);
         std::printf("[serve] msgs=%zu prompt_bytes=%zu prompt_head=%.60s tokens=%zu\n",
                     msgs.size(), prompt.size(), prompt.c_str(), ids.size());
@@ -512,6 +529,7 @@ int main(int argc, char** argv) {
         JsonNumber(body, "temperature", temp);
         JsonNumber(body, "max_tokens", mt);
         int n_gen = std::min(static_cast<int>(mt), max_tokens_cap);
+        std::printf("[serve] stream=%d temperature=%.3f\n", stream ? 1 : 0, temp);
 
         // Graceful context guard: the QSA buffers are sized by --max-seq, so a
         // longer request would hit the kernel limit. Fail with a clear 400
@@ -557,11 +575,53 @@ int main(int argc, char** argv) {
         greedy.temperature = 0.0f;
         greedy.seed = 6700;
 
+        // Prefill with SSE keepalive/progress while streaming. Keepalives help
+        // generic SSE clients; note that pi caps a request at httpIdleTimeoutMs
+        // (300 s default), which no heartbeat can extend.
+        const double t_req = NowMs();
+        auto prefill_ids = [&](const std::vector<uint32_t>& v) -> std::vector<float> {
+          const double t0 = NowMs();
+          std::vector<float> r;
+          if (!graph_model) {
+            r = model->Logits(v);
+          } else {
+            auto t_last = std::chrono::steady_clock::now();
+            r = graph_model->PrefillBatched(
+                v, tmade::GraphModel::kPrefillChunk,
+                [&](uint32_t done, uint32_t total) {
+                  if (!stream) return;
+                  const auto now = std::chrono::steady_clock::now();
+                  if (std::chrono::duration_cast<std::chrono::milliseconds>(now - t_last).count() <
+                      1000) {
+                    return;
+                  }
+                  t_last = now;
+                  SendAll(c, ": prefill " + std::to_string(done) + "/" + std::to_string(total) +
+                                 "\n\n");
+                });
+          }
+          const double ms = NowMs() - t0;
+          if (!r.empty()) {
+            std::printf("[serve] prefill_ms=%.0f prompt=%zu tok_s=%.2f\n", ms, v.size(),
+                        ms > 0.0 ? v.size() / (ms / 1000.0) : 0.0);
+          }
+          return r;
+        };
+
         if (stream) {
           SendHeaders(c, "200 OK", "text/event-stream; charset=utf-8");
           std::vector<uint32_t> gen_ids;
           std::string decoded_so_far;
           uint32_t gen = 0;
+          bool client_gone = false;
+          double ttft_ms = -1.0;
+          // OpenAI clients expect a first delta; it also proves the stream is live
+          // before the long prefill starts.
+          client_gone = !SendAll(c, "data: {\"id\":\"" + id +
+                                         "\",\"object\":\"chat.completion.chunk\",\"created\":" +
+                                         std::to_string(created) + ",\"model\":\"" + model_name +
+                                         "\",\"choices\":[{\"index\":0,\"delta\":{\"role\":"
+                                         "\"assistant\"},\"finish_reason\":null}]}\n\n");
           auto emit_delta = [&]() {
             std::string full = tok.Decode(gen_ids);
             size_t boundary = Utf8CompleteLength(full);
@@ -575,15 +635,18 @@ int main(int argc, char** argv) {
                 std::to_string(created) + ",\"model\":\"" + model_name +
                 "\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"" + JsonEscape(delta) +
                 "\"},\"finish_reason\":null}]}\n\n";
-            SendAll(c, chunk);
+            if (!SendAll(c, chunk)) client_gone = true;
+            if (ttft_ms < 0.0 && !decoded_so_far.empty()) {
+              ttft_ms = NowMs() - t_req;
+              std::printf("[serve] ttft_ms=%.0f prompt=%zu\n", ttft_ms, ids.size());
+            }
           };
 
           if (spec_on) {
             // Wavefront speculative decode: t at layer l, draft d at layer l-1 in
             // one overlapped pass; accepted d is emitted, rejected d is dropped via
             // the mid-pair checkpoint (no reprocessing of t).
-            std::vector<float> logits = graph_model ? graph_model->PrefillBatched(ids)
-                                                    : model->Logits(ids);
+            std::vector<float> logits = prefill_ids(ids);
             if (logits.empty()) logits = model->Logits(ids);
             while (gen < static_cast<uint32_t>(n_gen)) {
               uint32_t t = sampler.Pick(logits, cfg);
@@ -613,6 +676,7 @@ int main(int argc, char** argv) {
               gen_ids.push_back(t);
               ++gen;
               emit_delta();
+              if (client_gone) break;
               if (gen >= static_cast<uint32_t>(n_gen)) {
                 if (paired) graph_model->RollbackPair();  // d was processed but is not used
                 break;
@@ -630,6 +694,7 @@ int main(int argc, char** argv) {
                 gen_ids.push_back(d);
                 ++gen;
                 emit_delta();
+                if (client_gone) break;
                 logits = l2;
               } else {
                 graph_model->RollbackPair();
@@ -644,8 +709,7 @@ int main(int argc, char** argv) {
             bool mtp_have_pending = false;
             bool first_tok = true;
             for (; gen < static_cast<uint32_t>(n_gen); ++gen) {
-              auto logits = (first_tok && graph_model) ? graph_model->PrefillBatched(ids)
-                                                       : model->Logits(ids);
+              auto logits = first_tok ? prefill_ids(ids) : model->Logits(ids);
               if (logits.empty()) logits = model->Logits(ids);
               first_tok = false;
               uint32_t t = sampler.Pick(logits, cfg);
@@ -675,18 +739,19 @@ int main(int argc, char** argv) {
                 }
               }
               emit_delta();
+              if (client_gone) break;
             }
           }
           {
             std::string full = tok.Decode(gen_ids);
-            if (full.size() > decoded_so_far.size()) {
+            if (!client_gone && full.size() > decoded_so_far.size()) {
               std::string tail = full.substr(decoded_so_far.size());
               std::string chunk =
                   "data: {\"id\":\"" + id + "\",\"object\":\"chat.completion.chunk\",\"created\":" +
                   std::to_string(created) + ",\"model\":\"" + model_name +
                   "\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"" + JsonEscape(tail) +
                   "\"},\"finish_reason\":null}]}\n\n";
-              SendAll(c, chunk);
+              if (!SendAll(c, chunk)) client_gone = true;
               decoded_so_far = full;
             }
           }
@@ -694,7 +759,13 @@ int main(int argc, char** argv) {
               "data: {\"id\":\"" + id + "\",\"object\":\"chat.completion.chunk\",\"created\":" +
               std::to_string(created) + ",\"model\":\"" + model_name +
               "\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
-          SendAll(c, done);
+          if (!client_gone) SendAll(c, done);
+          const double total_ms = NowMs() - t_req;
+          std::printf("[serve] stream_done gen=%u client_gone=%d total_ms=%.0f decode_tok_s=%.2f\n",
+                      gen, client_gone ? 1 : 0, total_ms,
+                      (ttft_ms > 0.0 && gen > 0 && total_ms > ttft_ms)
+                          ? gen / ((total_ms - ttft_ms) / 1000.0)
+                          : 0.0);
         } else {
           std::vector<uint32_t> gen_ids;
           const size_t prompt_len = ids.size();
@@ -702,8 +773,7 @@ int main(int argc, char** argv) {
 
           if (spec_on) {
             // Wavefront speculative decode (same state machine as the stream path).
-            std::vector<float> logits = graph_model ? graph_model->PrefillBatched(ids)
-                                                    : model->Logits(ids);
+            std::vector<float> logits = prefill_ids(ids);
             if (logits.empty()) logits = model->Logits(ids);
             while (gen < static_cast<uint32_t>(n_gen)) {
               uint32_t t = sampler.Pick(logits, cfg);
@@ -760,8 +830,7 @@ int main(int argc, char** argv) {
             bool mtp_have_pending = false;
             bool first_tok = true;
             for (; gen < static_cast<uint32_t>(n_gen); ++gen) {
-              auto logits = (first_tok && graph_model) ? graph_model->PrefillBatched(ids)
-                                                       : model->Logits(ids);
+              auto logits = first_tok ? prefill_ids(ids) : model->Logits(ids);
               if (logits.empty()) logits = model->Logits(ids);
               first_tok = false;
               uint32_t t = sampler.Pick(logits, cfg);
@@ -807,6 +876,8 @@ int main(int argc, char** argv) {
                     ",\"mtp_accuracy_pct\":" + std::to_string(r);
           }
           resp += "}}";
+          const double total_ms = NowMs() - t_req;
+          std::printf("[serve] done gen=%u prompt=%zu total_ms=%.0f\n", gen, prompt_len, total_ms);
           SendHeaders(c, "200 OK", "application/json");
           SendAll(c, resp);
         }

@@ -83,6 +83,14 @@ int main(int argc, char** argv) {
       (argc > 12) ? static_cast<uint32_t>(std::max(0, std::atoi(argv[12]))) : 0u;
   const uint32_t max_prompts =
       (argc > 13) ? static_cast<uint32_t>(std::max(0, std::atoi(argv[13]))) : 0u;
+  // Optional chunk width for the prefill profile. 0 keeps the original
+  // single-shot Logits() path; 4 matches n22_serve's PrefillBatched chunk.
+  const uint32_t prefill_chunk =
+      (argc > 14) ? static_cast<uint32_t>(std::max(0, std::atoi(argv[14]))) : 0u;
+  // Optional context capacity. 0 keeps the GraphModel default (512), which is
+  // too small to profile pi-sized prompts.
+  const uint32_t max_seq =
+      (argc > 15) ? static_cast<uint32_t>(std::max(0, std::atoi(argv[15]))) : 0u;
 
   const std::vector<std::string> calib_prompts = {
       "The capital of France is",
@@ -131,6 +139,7 @@ int main(int argc, char** argv) {
   cfg.ple_path = ple_path;
   cfg.max_layers = 48;
   cfg.enable_mtp = false;
+  if (max_seq > 0) cfg.max_seq = max_seq;
   cfg.hot_experts_per_layer = hot_n;
   cfg.hot_set_file = hot_file;
 
@@ -165,12 +174,16 @@ int main(int argc, char** argv) {
       if (max_prompt_tokens > 0 && ids.size() > max_prompt_tokens) ids.resize(max_prompt_tokens);
       std::vector<uint32_t> gen;
       model.ResetPrefillProfile();
-      std::vector<float> logits = model.Logits(ids);  // prefill, untimed
+      const auto tp0 = std::chrono::steady_clock::now();
+      std::vector<float> logits = prefill_chunk ? model.PrefillBatched(ids, prefill_chunk)
+                                                : model.Logits(ids);
+      const double prefill_ms = MsSince(tp0);
       {
         const auto& pf = model.prefill_profile();
-        std::printf("[hot_bench] pass %d prompt %zu prefill_tokens=%u dense=%.1f ple=%.1f "
-                    "expert=%.1f combine=%.1f ms\n",
-                    pass + 1, pi, pf.tokens, pf.dense_ms, pf.ple_ms, pf.expert_ms, pf.combine_ms);
+        std::printf("[hot_bench] pass %d prompt %zu prefill_tokens=%u chunk=%u wall_ms=%.1f "
+                    "dense=%.1f ple=%.1f expert=%.1f combine=%.1f ms\n",
+                    pass + 1, pi, pf.tokens, prefill_chunk, prefill_ms, pf.dense_ms, pf.ple_ms,
+                    pf.expert_ms, pf.combine_ms);
       }
       for (int s = 0; s < steps; ++s) {
         const uint32_t t = Argmax(logits);

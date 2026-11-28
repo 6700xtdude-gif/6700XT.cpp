@@ -85,7 +85,8 @@ class GraphModel : public IModel {
   // kPrefillChunk via LogitsBurst (no checkpoints), and returns the logits for
   // the next token. Falls back to Logits() for a divergent prefix.
   std::vector<float> PrefillBatched(const std::vector<uint32_t>& ids,
-                                    uint32_t chunk = kPrefillChunk);
+                                    uint32_t chunk = kPrefillChunk,
+                                    const std::function<void(uint32_t, uint32_t)>& progress = {});
   static constexpr uint32_t kPrefillChunk = 4;
 
   struct BurstCheckpoint {
@@ -254,6 +255,10 @@ class GraphModel : public IModel {
 
   // Pre-mixer hyper-connection residual captured by the last Logits() call. [hcH]
   std::vector<float> last_hstate_;
+  // Logits for the token after the last committed position. Lets a repeated
+  // request (client retry) return the cached next-token distribution instead of
+  // resetting and re-prefilling the whole prompt.
+  std::vector<float> last_logits_;
   // Per-position pre-mixer hstates captured during prefill [pos][hcH]; needed by
   // PrimeMtp to run the MTP layer over the prefix. Cleared by ResetState.
   std::vector<std::vector<float>> mtp_hstate_hist_;

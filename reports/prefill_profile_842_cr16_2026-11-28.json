@@ -1,0 +1,13 @@
+{
+  "tool": "Taylormade n22_hot_bench",
+  "hot_n": 40,
+  "hot_file": "reports/m4_routing_corpus_k48_2026-11-28_hot48.txt",
+  "steps": 1,
+  "passes": 1,
+  "init_ms": 13621,
+  "vram_mib": 9792.1,
+  "shared_mib": 4.0,
+  "results": [
+    {"pass": 1, "tokens": 0, "forwards": 0, "total_ms": 0.000, "ms_per_token": 0.000, "med_forward_ms": 0.000, "gen": [[271]]}
+  ]
+}

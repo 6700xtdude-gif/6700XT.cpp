@@ -791,6 +791,7 @@ void GraphModel::ResetState() {
     cached_ple_ctx_.clear();
   }
   cached_ids_.clear();
+  last_logits_.clear();
   mtp_hstate_hist_.clear();
   mtp_filled_ = 1;
   if (has_mtp_ && mtp_runner_) mtp_runner_->ResetState();
@@ -803,6 +804,7 @@ std::vector<float> GraphModel::Logits(const std::vector<uint32_t>& ids) {
   std::vector<float> hstate = ForwardHidden(ids);
   last_hstate_ = hstate;  // pre-mixer hcH residual for MTP draft head
   LogitsFromHstate(hstate, out);
+  last_logits_ = out;
   return out;
 }
 
@@ -1057,6 +1059,7 @@ bool GraphModel::LogitsBurst(const std::vector<uint32_t>& ids,
   // ---- Logits for every position ----
   logits.resize(T);
   for (uint32_t k = 0; k < T; ++k) LogitsFromHstate(hfinal[k], logits[k]);
+  last_logits_ = logits.back();
 
   // ---- Commit state ----
   cached_ids_ = ids;
@@ -1091,7 +1094,8 @@ bool GraphModel::LogitsPair(const std::vector<uint32_t>& ids, uint32_t t1, uint3
   return true;
 }
 
-std::vector<float> GraphModel::PrefillBatched(const std::vector<uint32_t>& ids, uint32_t chunk) {
+std::vector<float> GraphModel::PrefillBatched(const std::vector<uint32_t>& ids, uint32_t chunk,
+                                              const std::function<void(uint32_t, uint32_t)>& progress) {
   std::vector<float> out;
   if (!ready_ || ids.empty()) return out;
 
@@ -1100,9 +1104,10 @@ std::vector<float> GraphModel::PrefillBatched(const std::vector<uint32_t>& ids, 
       !std::equal(cached_ids_.begin(), cached_ids_.end(), ids.begin())) {
     ResetState();
   }
-  if (cached_ids_ == ids) return out;  // nothing new to process
+  if (cached_ids_ == ids) return last_logits_;  // exact repeat (client retry): reuse
 
   size_t pos = cached_ids_.size();
+  const uint32_t total = static_cast<uint32_t>(ids.size());
   while (pos < ids.size()) {
     const size_t n = std::min<size_t>(chunk ? chunk : kPrefillChunk, ids.size() - pos);
     std::vector<uint32_t> chunk_ids(ids.begin() + pos, ids.begin() + pos + n);
@@ -1110,6 +1115,7 @@ std::vector<float> GraphModel::PrefillBatched(const std::vector<uint32_t>& ids, 
     if (!LogitsBurst(cached_ids_, chunk_ids, lg, false)) return {};
     out = std::move(lg.back());
     pos += n;
+    if (progress) progress(static_cast<uint32_t>(pos), total);
   }
   return out;
 }

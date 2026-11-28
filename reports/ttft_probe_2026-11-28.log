@@ -1,0 +1,18 @@
+[serve] MTP Draft Head loaded (draft monitoring only)
+[serve] http://127.0.0.1:8199  model=taylormade-qwen38-flash-next  vocab=248044  seed=6700
+[serve] req_bytes=4043 header_end=188 content_length=3851 chunked=0 body_bytes=3851
+[serve] msgs=2 prompt_bytes=3756 prompt_head=<|im_start|>system
+You are a terse assistant.<|im_end|>
+<|im tokens=842
+[serve] stream=1 temperature=0.000
+[serve] prefill_ms=357095 prompt=842 tok_s=2.36
+[serve] ttft_ms=379140 prompt=843
+[serve] stream_done gen=32 client_gone=0 total_ms=407043 decode_tok_s=1.15
+[serve] req_bytes=4043 header_end=188 content_length=3851 chunked=0 body_bytes=3851
+[serve] msgs=2 prompt_bytes=3756 prompt_head=<|im_start|>system
+You are a terse assistant.<|im_end|>
+<|im tokens=842
+[serve] stream=1 temperature=0.000
+[serve] prefill_ms=277773 prompt=842 tok_s=3.03
+[serve] ttft_ms=298548 prompt=843
+[serve] stream_done gen=32 client_gone=0 total_ms=320550 decode_tok_s=1.45
