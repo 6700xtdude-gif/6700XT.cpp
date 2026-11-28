@@ -317,6 +317,19 @@ int main() {
     }
     all_ok &= Check(log1.size() == sp.vocab_size && max_abs > 1e-6f && log1 == log2,
                     "InitFromStore logits non-zero and deterministic across repeat runs (I7)");
+
+    const std::vector<uint32_t> long_toks = {4, 12, 9, 15, 7, 21, 3, 18, 6, 11};
+    std::vector<uint32_t> inc_prefix = {4, 12, 9};
+    gm.Logits(inc_prefix);
+    std::vector<float> log_inc;
+    for (size_t k = 3; k < long_toks.size(); ++k) {
+      inc_prefix.push_back(long_toks[k]);
+      log_inc = gm.Logits(inc_prefix);
+    }
+    gm.Logits({1});
+    auto log_full = gm.Logits(long_toks);
+    all_ok &= Check(log_inc == log_full,
+                    "InitFromStore incremental decode bit-identical to fresh full prefill across 10 tokens + PLE");
   }
 
   // ---------------------------------------------------------------- 7. Real L0+L1 VRAM budget check

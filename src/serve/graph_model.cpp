@@ -147,6 +147,8 @@ bool GraphModel::Init(const Config& cfg, std::string& err) {
   pkgs_.clear();
   runners_.clear();
   embed_.clear();
+  cached_ids_.clear();
+  cached_ple_ctx_.clear();
 
   if (!cfg.store_dir.empty()) {
     return InitFromStore(cfg, err);
@@ -242,6 +244,8 @@ bool GraphModel::Init(const Config& cfg, std::string& err) {
 }
 
 bool GraphModel::InitFromStore(const Config& cfg, std::string& err) {
+  cached_ids_.clear();
+  cached_ple_ctx_.clear();
   if (!dx_.Init(4096ull * 1024 * 1024, err)) return false;
   if (!LoadModelSpec(cfg.spec_path, sp_, err)) return false;
 
@@ -481,15 +485,30 @@ std::vector<float> GraphModel::EmbedRow(uint32_t id) const {
 }
 
 std::vector<float> GraphModel::ForwardHidden(const std::vector<uint32_t>& ids) {
-  for (auto& r : runners_) r->ResetState();
-  std::vector<uint32_t> ple_ctx;
+  const bool can_continue =
+      !ids.empty() && !cached_ids_.empty() &&
+      ids.size() > cached_ids_.size() &&
+      std::equal(cached_ids_.begin(), cached_ids_.end(), ids.begin());
+
+  if (!can_continue) {
+    for (auto& r : runners_) r->ResetState();
+    if (has_ple_) {
+      ple_layer_.ResetState();
+      cached_ple_ctx_.assign(ple_indexer_.Config().context_len(), EosId());
+    } else {
+      cached_ple_ctx_.clear();
+    }
+    cached_ids_.clear();
+  }
+
+  if (ids.empty()) return EmbedRow(0u);
+
+  const size_t start = can_continue ? cached_ids_.size() : 0u;
   std::vector<uint64_t> ple_indices;
   std::vector<uint16_t> ple_bf16;
   std::vector<float> ple_emb;
   std::vector<float> ple_delta;
   if (has_ple_) {
-    ple_layer_.ResetState();
-    ple_ctx.assign(ple_indexer_.Config().context_len(), EosId());
     ple_indices.resize(ple_indexer_.Config().head_count());
     const uint32_t emb_dim = ple_indexer_.Config().ple_embed_dim;
     ple_bf16.resize(emb_dim);
@@ -497,15 +516,14 @@ std::vector<float> GraphModel::ForwardHidden(const std::vector<uint32_t>& ids) {
     ple_delta.resize(sp_.hc_hidden_size());
   }
 
-  std::vector<float> hstate = EmbedRow(ids.empty() ? 0u : ids[0]);
-  uint32_t pos = 0;
-  for (size_t i = 0; i < ids.size(); ++i) {
+  std::vector<float> hstate;
+  for (size_t i = start; i < ids.size(); ++i) {
     const uint32_t tok = ids[i];
-    if (i > 0) hstate = EmbedRow(tok);
-    pos = static_cast<uint32_t>(i);
+    hstate = EmbedRow(tok);
+    const uint32_t pos = static_cast<uint32_t>(i);
     for (uint32_t li = 0; li < runners_.size(); ++li) {
       if (has_ple_ && li == ple_layer_idx_) {
-        ple_indexer_.ComputeIndices(&tok, 1, ple_ctx.data(), ple_indices.data());
+        ple_indexer_.ComputeIndices(&tok, 1, cached_ple_ctx_.data(), ple_indices.data());
         std::string ple_err;
         if (ple_reader_.Gather(ple_indices.data(), ple_indexer_.Config().head_count(),
                                ple_bf16.data(), ple_err)) {
@@ -514,7 +532,7 @@ std::vector<float> GraphModel::ForwardHidden(const std::vector<uint32_t>& ids) {
             for (size_t k = 0; k < hstate.size(); ++k) hstate[k] += ple_delta[k];
           }
         }
-        ple_indexer_.AdvanceContext(ple_ctx, &tok, 1);
+        ple_indexer_.AdvanceContext(cached_ple_ctx_, &tok, 1);
       }
 
       TaylormadeLayerRunner* r = runners_[li].get();
@@ -527,6 +545,7 @@ std::vector<float> GraphModel::ForwardHidden(const std::vector<uint32_t>& ids) {
       hstate = r->ReadHyper();
     }
   }
+  cached_ids_ = ids;
   return hstate;
 }
 

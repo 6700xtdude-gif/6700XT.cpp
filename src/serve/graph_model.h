@@ -49,8 +49,10 @@ class GraphModel : public IModel {
   uint32_t VocabSize() const override { return sp_.vocab_size; }
   uint32_t EosId() const override { return sp_.eos_token_id; }
 
-  // Runs the full prefix and returns logits for the next token. State is reset first,
-  // so calls are pure functions of `ids` (deterministic, invariant I7).
+  // Evaluates `ids` and returns logits for the next token. Strict prefix extensions
+  // continue incrementally from cached KV/GDN/PLE state; equal, shorter, or divergent
+  // prefixes reset state first so results remain bit-identical to a fresh full prefill
+  // (deterministic, invariant I7).
   std::vector<float> Logits(const std::vector<uint32_t>& ids) override;
 
   const ModelSpec& spec() const { return sp_; }
@@ -78,6 +80,8 @@ class GraphModel : public IModel {
   PleStoreReader ple_reader_;
 
   std::vector<float> embed_;
+  std::vector<uint32_t> cached_ids_;
+  std::vector<uint32_t> cached_ple_ctx_;
   // Global hyper-connection mixer: combines the four residual branches into one
   // before lm_head (Qwen4Exp has no separate final RMSNorm after the mixer).
   std::vector<float> mixer_hc_norm_;  // [hcH]
