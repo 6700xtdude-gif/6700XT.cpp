@@ -154,7 +154,8 @@ int main(int argc, char** argv) {
   std::vector<PassResult> results;
   for (int pass = 0; pass < passes; ++pass) {
     PassResult pr;
-    for (const auto& prompt : prompts) {
+    for (size_t pi = 0; pi < prompts.size(); ++pi) {
+      const std::string& prompt = prompts[pi];
       model.ResetState();
       std::vector<uint32_t> ids = tok.Encode(prompt);
       if (ids.empty()) {
@@ -163,7 +164,14 @@ int main(int argc, char** argv) {
       }
       if (max_prompt_tokens > 0 && ids.size() > max_prompt_tokens) ids.resize(max_prompt_tokens);
       std::vector<uint32_t> gen;
+      model.ResetPrefillProfile();
       std::vector<float> logits = model.Logits(ids);  // prefill, untimed
+      {
+        const auto& pf = model.prefill_profile();
+        std::printf("[hot_bench] pass %d prompt %zu prefill_tokens=%u dense=%.1f ple=%.1f "
+                    "expert=%.1f combine=%.1f ms\n",
+                    pass + 1, pi, pf.tokens, pf.dense_ms, pf.ple_ms, pf.expert_ms, pf.combine_ms);
+      }
       for (int s = 0; s < steps; ++s) {
         const uint32_t t = Argmax(logits);
         gen.push_back(t);

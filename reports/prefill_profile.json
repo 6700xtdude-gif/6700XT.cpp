@@ -1,0 +1,13 @@
+{
+  "tool": "Taylormade n22_hot_bench",
+  "hot_n": 40,
+  "hot_file": "specs/hot_calibration/hot_sets_corpus_k48.txt",
+  "steps": 1,
+  "passes": 1,
+  "init_ms": 13379,
+  "vram_mib": 9704.3,
+  "shared_mib": 4.0,
+  "results": [
+    {"pass": 1, "tokens": 0, "forwards": 0, "total_ms": 0.000, "ms_per_token": 0.000, "med_forward_ms": 0.000, "gen": [[271], [271], [271]]}
+  ]
+}

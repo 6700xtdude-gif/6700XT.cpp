@@ -100,6 +100,18 @@ class GraphModel : public IModel {
     dx_.QueryVram(dedicated_mib, shared_mib);
   }
 
+  // Prefill/forward phase profile (instrumentation only; accumulates across calls).
+  struct PrefillProfile {
+    double dense_ms = 0.0;    // upload + dense projections + router dispatch
+    double copy_ms = 0.0;     // hyper copy between layer runners
+    double expert_ms = 0.0;   // router readback + expert pass + wait
+    double combine_ms = 0.0;  // residual combine (+ readback)
+    double ple_ms = 0.0;      // PLE gather + conv (+ readback)
+    uint32_t tokens = 0;
+  };
+  const PrefillProfile& prefill_profile() const { return prefill_profile_; }
+  void ResetPrefillProfile() { prefill_profile_ = PrefillProfile{}; }
+
   // --- MTP draft head (Qwen4Exp 1-layer MTP; §A.1-A.3 MTP_ROLLBACK_AND_SEMANTICS) ---
   bool HasMtp() const { return has_mtp_; }
   // Timing breakdown of draft passes (instrumentation only).
@@ -268,6 +280,7 @@ class GraphModel : public IModel {
   void EnsureCheckpointSlot(SpeculativeCheckpoint& slot);
   void EnsureBurstSlots(size_t boundaries);
   std::vector<BurstCheckpoint> burst_ckpts_;
+  PrefillProfile prefill_profile_;
 
   // One MTP layer step: fusion (e', h' per branch) -> mtp.layers.0 -> pre-mixer
   // hstate out [hcH]. `out_hstate` null when only the KV needs priming.

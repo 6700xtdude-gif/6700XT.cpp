@@ -707,6 +707,7 @@ std::vector<float> GraphModel::ForwardHidden(const std::vector<uint32_t>& ids) {
     for (uint32_t li = 0; li < runners_.size(); ++li) {
       TaylormadeLayerRunner* r = runners_[li].get();
       if (has_ple_ && li == ple_layer_idx_) {
+        const double t_ple = NowMs();
         if (prev != nullptr) {
           dx_.BeginList();
           prev->EmitResidualCombine(true);
@@ -724,8 +725,10 @@ std::vector<float> GraphModel::ForwardHidden(const std::vector<uint32_t>& ids) {
           }
         }
         ple_indexer_.AdvanceContext(cached_ple_ctx_, &tok, 1);
+        prefill_profile_.ple_ms += NowMs() - t_ple;
       }
 
+      const double t_dense = NowMs();
       if (prev == nullptr) {
         r->UploadHyper(hstate);
         dx_.BeginList();
@@ -747,25 +750,31 @@ std::vector<float> GraphModel::ForwardHidden(const std::vector<uint32_t>& ids) {
         r->EmitDenseAndRouter(pos);
         dx_.SubmitAndWait();
       }
+      prefill_profile_.dense_ms += NowMs() - t_dense;
 
+      const double t_exp = NowMs();
       RoutingInfo ri = r->ReadRouting();
       if (routing_obs_) routing_obs_(li, pos, ri.top_idx, ri.top_w);
       r->BeginExpertPass(ri);
       dx_.BeginList(); r->EmitExpertPass(); dx_.SubmitAndWait(); r->WaitExperts();
+      prefill_profile_.expert_ms += NowMs() - t_exp;
       prev = r;
     }
     if (prev != nullptr) {
+      const double t_comb = NowMs();
       const bool is_last = (i + 1 == ids.size());
       const bool want_h = is_last || has_mtp_;
       dx_.BeginList();
       prev->EmitResidualCombine(want_h);
       dx_.SubmitAndWait();
       if (want_h) hstate = prev->ReadHyper();
+      prefill_profile_.combine_ms += NowMs() - t_comb;
       if (has_mtp_) {
         if (mtp_hstate_hist_.size() <= i) mtp_hstate_hist_.resize(i + 1);
         mtp_hstate_hist_[i] = hstate;
       }
     }
+    ++prefill_profile_.tokens;
   }
   cached_ids_ = ids;
   return hstate;
