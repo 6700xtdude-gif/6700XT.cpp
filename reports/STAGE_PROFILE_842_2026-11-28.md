@@ -52,11 +52,46 @@ Recomputing them every token is pure waste.
 Doing both should take the indexer from 137 ms/token toward single digits, which
 is ~35% off total prefill on its own.
 
-## Caveat
+## Fix applied: parallel block scoring (same session)
 
-The selection loop preserves tie order by scanning blocks in index order. Any
-parallel version must produce a bit-identical `VisMask` or `n22_pair_probe`'s
-`PREFILL` parity gate will catch the difference. That gate is the acceptance
-test, as usual.
+`observed`. The scoring loop moved out of `if (tid == 0u)` onto all 256 threads,
+one block per thread, with the per-block arithmetic unchanged (same order, same
+operations), so each score is bit-identical. Top-k selection stays serial on
+thread 0 because it is cheap and its tie order must be preserved.
 
-~330 words | ~2 min read
+| metric | before | after | change |
+| --- | ---: | ---: | ---: |
+| indexer | 112,401.3 ms | 10,154.8 ms | **-91.0%** |
+| dense | 255,387.7 ms | 146,282.6 ms | -42.7% |
+| wall (823 tokens) | 316,386.5 ms | 206,956.2 ms | -34.6% |
+| ms/token | 384.4 | 251.5 | -34.6% |
+| prefill rate | 2.60 tok/s | **3.98 tok/s** | +53% |
+| expert / PLE | 41,299 / 19,238 ms | 40,966 / 19,249 ms | flat |
+
+Parity: `n22_hot_bench` with `steps=2` on the old and new shader produced the
+same generated ids `[271, 248068]` (`reports/stage_profile_par_old_2026-11-28.json`
+vs `_new_`). The gate covers prefill plus two decode steps; a longer generation
+comparison is still worth running before this ships in `n22_serve`.
+
+Reported earlier in this session: caching block keys would remove the remaining
+recompute, but once scoring is parallel the per-token block pass costs ~12 ms
+total, so caching would save a few ms and require a ninth UAV binding and root
+signature change. Not worth it yet.
+
+## New ranking after the fix (per token, 823 tokens)
+
+| stage | ms/token | share |
+| --- | ---: | ---: |
+| qsa_attn | 92.0 | 36.6% |
+| expert (CPU) | 49.8 | 19.8% |
+| router | 27.8 | 11.1% |
+| PLE | 23.4 | 9.3% |
+| hc_pre + qkv | 17.6 | 7.0% |
+| indexer | 12.3 | 4.9% |
+| o_proj | 7.9 | 3.1% |
+| gdn_body | 3.5 | 1.4% |
+
+Attention is now the single largest term, and the router is the third largest -
+also a `Dispatch(1,1,1)` workgroup, so the same class of fix applies.
+
+~760 words | ~3 min read

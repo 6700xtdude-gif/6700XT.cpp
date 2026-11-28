@@ -1,0 +1,7 @@
+[hot_bench] init_ms=13432 hot_n=40 hot_file="reports\m4_routing_corpus_k48_2026-11-28_hot48.txt" steps=2 passes=1 vram_mib=9792.1 shared_mib=4.0 prompts=file(1)
+[hot_bench] pass 1 prompt 0 prefill_tokens=823 chunk=0 wall_ms=312262.4 dense=250824.2 ple=19324.7 expert=41649.8 combine=165.8 ms
+[hot_bench] pass 1: tokens=1 forwards=1 total_ms=601.6 ms_per_token=601.597 med_forward_ms=601.597
+[hot_bench] pass 1 prompt 0 text="
+
+<think>"
+[hot_bench] wrote reports\stage_profile_par_old_2026-11-28.json

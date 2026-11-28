@@ -190,7 +190,10 @@ void main(uint3 gtid : SV_GroupThreadID, uint3 gid : SV_GroupID)
     }
 
     if (g_mode == 1u) {
-        // Indexer block scoring & top-K visibility mask (1 workgroup)
+        // Indexer block scoring & top-K visibility mask.
+        // Blocks are independent, so each thread scores one block. The per-block
+        // arithmetic is identical to the original serial version (same order), so
+        // VisMask is bit-identical; only the thread that computes it changed.
         uint seq_len = g_pos + 1u;
         uint n_blk = seq_len / g_comp;
         uint block_topk = min(g_budget / g_comp, n_blk);
@@ -199,42 +202,44 @@ void main(uint3 gtid : SV_GroupThreadID, uint3 gid : SV_GroupID)
         for (uint i = tid; i < g_inh * g_ihd; i += 256u) s_iq[i] = IdxQNormed[i];
         GroupMemoryBarrierWithGroupSync();
 
-        if (tid == 0u) {
-            float inv_sqrt_d = rsqrt(float(g_ihd));
-            uint half_r = g_rdim >> 1u;
-            for (uint b = 0u; b < n_blk; ++b) {
-                float bk_raw[TM_QSA_MAX_INDEXER_HEAD_DIM];
-                float sq = 0.0f;
-                for (uint d = 0u; d < g_ihd; ++d) {
-                    float acc = 0.0f;
-                    for (uint j = 0u; j < g_comp; ++j) acc += IdxKRawC[(b * g_comp + j) * g_ihd + d];
-                    float avg = acc / float(g_comp);
-                    bk_raw[d] = avg;
-                    sq += avg * avg;
-                }
-                float inv = rsqrt(sq / float(g_ihd) + g_eps);
-                float bk[TM_QSA_MAX_INDEXER_HEAD_DIM];
-                for (uint d2 = 0u; d2 < g_ihd; ++d2) bk_raw[d2] *= inv * (1.0f + IdxKNW[d2]);
-                uint b_pos = b * g_comp;
-                for (uint d3 = 0u; d3 < g_ihd; ++d3) {
-                    if (d3 < g_rdim) {
-                        uint pair = (d3 < half_r) ? d3 : (d3 - half_r);
-                        float ang = float(b_pos) / pow(g_theta, float(2u * pair) / float(g_rdim));
-                        float c = cos(ang), s = sin(ang);
-                        float x0 = bk_raw[pair], x1 = bk_raw[pair + half_r];
-                        bk[d3] = (d3 < half_r) ? (x0 * c - x1 * s) : (x1 * c + x0 * s);
-                    } else {
-                        bk[d3] = bk_raw[d3];
-                    }
-                }
-                float sc = 0.0f;
-                for (uint ih = 0u; ih < g_inh; ++ih) {
-                    float dotv = 0.0f;
-                    for (uint d4 = 0u; d4 < g_ihd; ++d4) dotv += s_iq[ih * g_ihd + d4] * bk[d4];
-                    sc += max(0.0f, dotv);
-                }
-                s_scores[b] = sc * inv_sqrt_d;
+        const float inv_sqrt_d = rsqrt(float(g_ihd));
+        const uint half_r = g_rdim >> 1u;
+        for (uint b = tid; b < n_blk; b += 256u) {
+            float bk_raw[TM_QSA_MAX_INDEXER_HEAD_DIM];
+            float sq = 0.0f;
+            for (uint d = 0u; d < g_ihd; ++d) {
+                float acc = 0.0f;
+                for (uint j = 0u; j < g_comp; ++j) acc += IdxKRawC[(b * g_comp + j) * g_ihd + d];
+                float avg = acc / float(g_comp);
+                bk_raw[d] = avg;
+                sq += avg * avg;
             }
+            float inv = rsqrt(sq / float(g_ihd) + g_eps);
+            float bk[TM_QSA_MAX_INDEXER_HEAD_DIM];
+            for (uint d2 = 0u; d2 < g_ihd; ++d2) bk_raw[d2] *= inv * (1.0f + IdxKNW[d2]);
+            uint b_pos = b * g_comp;
+            for (uint d3 = 0u; d3 < g_ihd; ++d3) {
+                if (d3 < g_rdim) {
+                    uint pair = (d3 < half_r) ? d3 : (d3 - half_r);
+                    float ang = float(b_pos) / pow(g_theta, float(2u * pair) / float(g_rdim));
+                    float c = cos(ang), s = sin(ang);
+                    float x0 = bk_raw[pair], x1 = bk_raw[pair + half_r];
+                    bk[d3] = (d3 < half_r) ? (x0 * c - x1 * s) : (x1 * c + x0 * s);
+                } else {
+                    bk[d3] = bk_raw[d3];
+                }
+            }
+            float sc = 0.0f;
+            for (uint ih = 0u; ih < g_inh; ++ih) {
+                float dotv = 0.0f;
+                for (uint d4 = 0u; d4 < g_ihd; ++d4) dotv += s_iq[ih * g_ihd + d4] * bk[d4];
+                sc += max(0.0f, dotv);
+            }
+            s_scores[b] = sc * inv_sqrt_d;
+        }
+        GroupMemoryBarrierWithGroupSync();
+
+        if (tid == 0u) {
             // Select top block_topk blocks (preserving tie order: lower index first)
             for (uint k = 0u; k < block_topk; ++k) {
                 float best_s = -1e30f;
