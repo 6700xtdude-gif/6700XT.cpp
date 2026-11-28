@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <random>
@@ -143,6 +144,43 @@ LayerWeightsRaw MakeSyntheticLayerWeights(const ModelSpec& sp, uint32_t layer_id
 }
 
 }  // namespace
+
+// Parse a ranked hot-set file ("layer,count,id,id,..." per line; '#' comments).
+// Empty result means "not configured"; a malformed line is an error.
+bool LoadHotSets(const std::string& path, std::vector<std::vector<uint32_t>>& out,
+                 std::string& err) {
+  FILE* f = std::fopen(path.c_str(), "rb");
+  if (!f) {
+    err = "hot_set_file not readable: " + path;
+    return false;
+  }
+  char line[8192];
+  while (std::fgets(line, sizeof line, f)) {
+    if (line[0] == '#' || line[0] == '\n' || line[0] == '\r') continue;
+    std::vector<uint32_t> vals;
+    const char* p = line;
+    while (*p) {
+      while (*p == ' ' || *p == ',') ++p;
+      if (*p < '0' || *p > '9') break;
+      char* end = nullptr;
+      const unsigned long v = std::strtoul(p, &end, 10);
+      vals.push_back(static_cast<uint32_t>(v));
+      p = end;
+    }
+    if (vals.size() < 3) {
+      std::fclose(f);
+      err = "hot_set_file: malformed line in " + path;
+      return false;
+    }
+    const uint32_t layer = vals[0];
+    const uint32_t count = vals[1];
+    if (out.size() <= layer) out.resize(layer + 1);
+    out[layer].assign(vals.begin() + 2,
+                      vals.begin() + 2 + std::min<size_t>(count, vals.size() - 2));
+  }
+  std::fclose(f);
+  return true;
+}
 
 GraphModel::~GraphModel() = default;
 
@@ -318,6 +356,9 @@ bool GraphModel::InitFromStore(const Config& cfg, std::string& err) {
                                 ? cfg.max_layers
                                 : sp_.num_hidden_layers;
 
+  std::vector<std::vector<uint32_t>> hot_sets;
+  if (!cfg.hot_set_file.empty() && !LoadHotSets(cfg.hot_set_file, hot_sets, err)) return false;
+
   for (uint32_t li = 0; li < n_layers; ++li) {
     const std::string lpath = FindExistingFile(
         cfg.store_dir, cfg.stripe_dir,
@@ -340,8 +381,16 @@ bool GraphModel::InitFromStore(const Config& cfg, std::string& err) {
     }
     std::sort(present_exps.begin(), present_exps.end());
     std::vector<uint32_t> hot_ids;
-    for (uint32_t i = 0; i < present_exps.size() && i < cfg.hot_experts_per_layer; ++i) {
-      hot_ids.push_back(present_exps[i]);
+    if (li < hot_sets.size() && !hot_sets[li].empty()) {
+      for (uint32_t e : hot_sets[li]) {
+        if (hot_ids.size() >= cfg.hot_experts_per_layer) break;
+        if (std::binary_search(present_exps.begin(), present_exps.end(), e)) hot_ids.push_back(e);
+      }
+    }
+    if (hot_ids.empty()) {  // no ranked list (or none present): lowest ids
+      for (uint32_t i = 0; i < present_exps.size() && i < cfg.hot_experts_per_layer; ++i) {
+        hot_ids.push_back(present_exps[i]);
+      }
     }
 
     auto pkg = std::make_unique<PackedLayerPackage>();
@@ -656,6 +705,7 @@ std::vector<float> GraphModel::ForwardHidden(const std::vector<uint32_t>& ids) {
       }
 
       RoutingInfo ri = r->ReadRouting();
+      if (routing_obs_) routing_obs_(li, pos, ri.top_idx, ri.top_w);
       r->BeginExpertPass(ri);
       dx_.BeginList(); r->EmitExpertPass(); dx_.SubmitAndWait(); r->WaitExperts();
       prev = r;

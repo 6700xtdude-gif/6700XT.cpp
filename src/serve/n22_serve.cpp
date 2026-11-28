@@ -227,6 +227,11 @@ int main(int argc, char** argv) {
       gc.max_layers = static_cast<uint32_t>(std::atoi(argv[++i]));
     } else if (std::strcmp(argv[i], "--hot-experts") == 0 && i + 1 < argc) {
       gc.hot_experts_per_layer = static_cast<uint32_t>(std::atoi(argv[++i]));
+    } else if (std::strcmp(argv[i], "--hot-file") == 0 && i + 1 < argc) {
+      // Ranked per-layer hot set from n22_routing_hist; the first
+      // --hot-experts present ids on each line go to VRAM instead of the
+      // lowest-numbered experts.
+      gc.hot_set_file = argv[++i];
     } else if (std::strcmp(argv[i], "--max-seq") == 0 && i + 1 < argc) {
       // Sized the KV/vis buffers. Without this the server was pinned at the 512 default
       // and a longer conversation wrote past the allocation.

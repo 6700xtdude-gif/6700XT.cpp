@@ -17,6 +17,7 @@
 #include "pack/ple_store.h"
 #include "serve/model.h"
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -41,6 +42,11 @@ class GraphModel : public IModel {
     std::string ple_path;
     uint32_t max_layers = 0;  // 0 = all sp_.num_hidden_layers
     uint32_t hot_experts_per_layer = 3;
+    // Optional ranked hot-set file from n22_routing_hist
+    // ("layer,count,id,id,..." per line). When set, the first
+    // hot_experts_per_layer present ids on each layer's list are uploaded to VRAM
+    // instead of the lowest-numbered experts.
+    std::string hot_set_file;
     uint32_t max_seq = 512;
     bool require_complete = true;
 
@@ -65,6 +71,11 @@ class GraphModel : public IModel {
   std::vector<float> Logits(const std::vector<uint32_t>& ids) override;
 
   const ModelSpec& spec() const { return sp_; }
+
+  // Dedicated/shared WDDM usage in MiB (residency checks).
+  void QueryVram(double& dedicated_mib, double& shared_mib) const {
+    dx_.QueryVram(dedicated_mib, shared_mib);
+  }
 
   // --- MTP draft head (Qwen4Exp 1-layer MTP; §A.1-A.3 MTP_ROLLBACK_AND_SEMANTICS) ---
   bool HasMtp() const { return has_mtp_; }
@@ -128,6 +139,15 @@ class GraphModel : public IModel {
   void SnapshotSpeculativeStateIntoSlot() { SnapshotSpeculativeStateInto(checkpoint_slot_); }
   void RollbackSpeculativeStateSlot() { RollbackSpeculativeState(checkpoint_slot_); }
 
+  // --- Routing instrumentation (additive; no effect on computation) ---
+  // Called after each main-layer router readback with the layer index, the
+  // absolute token position, and the router top-k ids/weights. MTP draft passes
+  // are not reported. Use for residency histograms (n22_routing_hist).
+  using RoutingObserver = std::function<void(uint32_t layer, uint32_t pos,
+                                             const std::vector<uint32_t>& top_idx,
+                                             const std::vector<float>& top_w)>;
+  void SetRoutingObserver(RoutingObserver obs) { routing_obs_ = std::move(obs); }
+
   // cached_ids_ (token ids currently held in KV/GDN/PLE state); len == pos.
   const std::vector<uint32_t>& cached_ids() const { return cached_ids_; }
   uint32_t cached_ple_ctx_len() const { return static_cast<uint32_t>(cached_ple_ctx_.size()); }
@@ -179,6 +199,9 @@ class GraphModel : public IModel {
   std::vector<std::vector<float>> mtp_hstate_hist_;
   // Next MTP position to prime. Position 0 is never primed (no h_{-1} input).
   uint32_t mtp_filled_ = 1;
+
+  // Optional routing observer (instrumentation only).
+  RoutingObserver routing_obs_;
 
   // --- MTP draft head (additive; invariant I1 preserved; no hardcoded dims) ---
   bool has_mtp_ = false;

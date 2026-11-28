@@ -404,6 +404,46 @@ tm_dx12_target(n22_mtp_probe)
 target_compile_options(n22_mtp_probe PRIVATE /arch:AVX2)
 target_link_libraries(n22_mtp_probe PRIVATE bcrypt)
 
+# Expert-residency premise probe (router top-k histogram over real prompts)
+add_executable(n22_routing_hist
+  src/bench/routing_hist.cpp
+  src/serve/graph_model.cpp
+  src/core/tokenizer.cpp
+  src/core/layer_runtime.cpp
+  src/core/model_spec.cpp
+  src/core/dx12_context.cpp
+  src/core/cpu_avx2_worker.cpp
+  src/core/ple.cpp
+  src/core/ple_layer.cpp
+  src/pack/n22_pack.cpp
+  src/pack/n22_stream.cpp
+  src/pack/ple_store.cpp
+  ${SH_M2_F32} ${SH_M2_Q8} ${SH_M2_Q4} ${SH_M2_Q3} ${SH_M2_SWIGLU}
+  ${SH_M2_NORMS} ${SH_M2_HC} ${SH_M2_GDN} ${SH_M2_QSA} ${SH_M2_MOE} ${SH_M3_Q4M4})
+tm_dx12_target(n22_routing_hist)
+target_compile_options(n22_routing_hist PRIVATE /arch:AVX2)
+target_link_libraries(n22_routing_hist PRIVATE bcrypt)
+
+# Expert-residency A/B (decode ms/token at a given hot tier / ranked hot set)
+add_executable(n22_hot_bench
+  src/bench/hot_bench.cpp
+  src/serve/graph_model.cpp
+  src/core/tokenizer.cpp
+  src/core/layer_runtime.cpp
+  src/core/model_spec.cpp
+  src/core/dx12_context.cpp
+  src/core/cpu_avx2_worker.cpp
+  src/core/ple.cpp
+  src/core/ple_layer.cpp
+  src/pack/n22_pack.cpp
+  src/pack/n22_stream.cpp
+  src/pack/ple_store.cpp
+  ${SH_M2_F32} ${SH_M2_Q8} ${SH_M2_Q4} ${SH_M2_Q3} ${SH_M2_SWIGLU}
+  ${SH_M2_NORMS} ${SH_M2_HC} ${SH_M2_GDN} ${SH_M2_QSA} ${SH_M2_MOE} ${SH_M3_Q4M4})
+tm_dx12_target(n22_hot_bench)
+target_compile_options(n22_hot_bench PRIVATE /arch:AVX2)
+target_link_libraries(n22_hot_bench PRIVATE bcrypt)
+
 # M4 - .n22 header/TOC guard test (bounds + record-count consistency)
 add_executable(n22_toc_guard_test
   src/bench/n22_toc_guard_test.cpp
