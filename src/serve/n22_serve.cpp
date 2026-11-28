@@ -223,6 +223,10 @@ int main(int argc, char** argv) {
       gc.max_layers = static_cast<uint32_t>(std::atoi(argv[++i]));
     } else if (std::strcmp(argv[i], "--hot-experts") == 0 && i + 1 < argc) {
       gc.hot_experts_per_layer = static_cast<uint32_t>(std::atoi(argv[++i]));
+    } else if (std::strcmp(argv[i], "--max-seq") == 0 && i + 1 < argc) {
+      // Sized the KV/vis buffers. Without this the server was pinned at the 512 default
+      // and a longer conversation wrote past the allocation.
+      gc.max_seq = static_cast<uint32_t>(std::atoi(argv[++i]));
     } else if (std::strcmp(argv[i], "--allow-partial") == 0) {
       gc.require_complete = false;
     } else {

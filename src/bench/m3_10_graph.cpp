@@ -51,6 +51,14 @@ int wmain(int argc, wchar_t** argv) {
 
   GraphModel model;
   GraphModel::Config cfg;
+  // Optional: --max-seq N sizes the KV/vis buffers, so a token past N aborts instead of
+  // writing outside them. Used by the overflow test.
+  for (int i = 3; i + 1 < argc; ++i) {
+    int n = WideCharToMultiByte(CP_UTF8, 0, argv[i], -1, nullptr, 0, nullptr, nullptr);
+    std::string flag(n > 1 ? n - 1 : 0, '\0');
+    if (n > 1) WideCharToMultiByte(CP_UTF8, 0, argv[i], -1, flag.data(), n, nullptr, nullptr);
+    if (flag == "--max-seq") cfg.max_seq = static_cast<uint32_t>(_wtoi(argv[i + 1]));
+  }
   if (!model.Init(cfg, err)) {
     fprintf(stderr, "graph init: %s\n", err.c_str());
     return 1;

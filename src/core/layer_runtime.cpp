@@ -283,6 +283,12 @@ bool TaylormadeLayerRunner::Init(Dx12Context* d, CpuAvx2Worker* c, const ModelSp
                                  LayerType lt, const PackedLayerPackage* p,
                                  const std::vector<uint32_t>& hot_gpu_ids, uint32_t max_seq) {
   dx = d; cpu = c; sp = s; ltype = lt; pkg = p;
+  // max_seq sizes the KV/vis buffers and is bounded above by the shader's LDS capacity.
+  if (max_seq == 0 || max_seq > kN22QsaMaxSeq) {
+    std::fprintf(stderr, "[layer] invalid max_seq %u (must be 1..%u)\n", max_seq,
+                 kN22QsaMaxSeq);
+    return false;
+  }
   for (uint32_t id : hot_gpu_ids) is_gpu_expert[id] = true;
 
   auto mk = [&](uint64_t elems, uint64_t elem_sz = 4, bool uav = true) {
@@ -517,6 +523,19 @@ void TaylormadeLayerRunner::EmitDenseAndRouter(uint32_t pos) {
     EmitGemv("self_attn.indexer.index_qk_proj.weight", b_mixed.va, b_idx_qk.va);
     dx->UavBarrier(b_q_gate); dx->UavBarrier(b_k_raw); dx->UavBarrier(b_v_raw); dx->UavBarrier(b_idx_qk);
 
+    // Two separate limits, and only one of them used to be checked. max_seq_ sizes the
+    // KV caches, the indexer keys and the visibility mask; kN22QsaMaxSeq sizes the
+    // shader's LDS score array. Checking only the LDS cap let a position past the
+    // allocation through on any model configured below 4096 -- the shader then wrote
+    // outside k_cache/v_cache/vis_mask and produced plausible nonsense.
+    if (pos + 1u > max_seq_) {
+      std::fprintf(stderr,
+                   "FATAL: QSA at position %u exceeds the KV cache capacity (%u). "
+                   "Raise --max-seq (the kernel LDS cap is %u).\n",
+                   pos, max_seq_, kN22QsaMaxSeq);
+      std::fflush(stderr);
+      std::exit(3);
+    }
     // Mode 2 keeps one score per position in LDS. Exceeding that is not a
     // performance problem, it is a shader writing past its own groupshared
     // array, so it has to fail loudly rather than produce plausible nonsense.

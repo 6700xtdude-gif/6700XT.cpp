@@ -221,7 +221,9 @@ bool GraphModel::Init(const Config& cfg, std::string& err) {
                              *pkg, rms, err, false))
       return false;
     auto run = std::make_unique<TaylormadeLayerRunner>();
-    if (!run->Init(&dx_, &cpu_, sp_, sp_.layer_types[li], pkg.get(), all_exps, 64u)) return false;
+    // Was hardcoded to 64u, so the synthetic graph ignored cfg.max_seq entirely and any
+    // longer run overflowed the KV buffers silently. Honour the config like the store path.
+    if (!run->Init(&dx_, &cpu_, sp_, sp_.layer_types[li], pkg.get(), all_exps, cfg.max_seq)) return false;
     run->SetExpertSubsetMode(true);
     run->SetExpertAvailableMask(all_exps);
     pkgs_.push_back(std::move(pkg));
