@@ -5,7 +5,20 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 if(NOT DXC_EXE)
-  find_program(DXC_EXE dxc REQUIRED)
+  find_program(DXC_EXE NAMES dxc dxc.exe)
+endif()
+if(NOT DXC_EXE)
+  # CI machines have the Windows SDK but not dxc on PATH; pick the newest one.
+  file(GLOB _tm_dxc_candidates
+       "$ENV{ProgramFiles\(x86\)}/Windows Kits/10/bin/*/x64/dxc.exe"
+       "$ENV{ProgramFiles}/Windows Kits/10/bin/*/x64/dxc.exe")
+  if(_tm_dxc_candidates)
+    list(SORT _tm_dxc_candidates)
+    list(GET _tm_dxc_candidates -1 DXC_EXE)
+  endif()
+endif()
+if(NOT DXC_EXE)
+  message(FATAL_ERROR "dxc.exe not found. Pass -DDXC_EXE=<path>; it ships with the Windows SDK.")
 endif()
 message(STATUS "Taylormade: dxc = ${DXC_EXE}")
 
@@ -486,3 +499,66 @@ add_executable(n22_toc_guard_test
   src/pack/n22_stream.cpp)
 tm_dx12_target(n22_toc_guard_test)
 target_link_libraries(n22_toc_guard_test PRIVATE bcrypt)
+
+# ---------------------------------------------------------------------------
+# CTest registration
+#
+# Labels tell you what a test needs beyond a clone:
+#   hermetic  - self-contained: no GPU, no untracked fixtures. CI runs these.
+#   local-data- needs tokenizer/ or test_data/ content that is gitignored.
+#   gpu       - needs a Navi 22 adapter (dx12_context matches vendor/device id).
+#   external  - needs real checkpoint shards passed in by the operator.
+#
+# GitHub Actions runs: ctest -LE "local-data|external|gpu"
+# ---------------------------------------------------------------------------
+enable_testing()
+
+# --- hermetic ---------------------------------------------------------------
+add_test(NAME n22_ple_index_test
+         COMMAND n22_ple_index_test "${CMAKE_SOURCE_DIR}/specs/ple_index_vectors.txt")
+set_tests_properties(n22_ple_index_test PROPERTIES
+  WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" LABELS "hermetic")
+
+add_test(NAME n22_ple_store_test
+         COMMAND n22_ple_store_test "${CMAKE_BINARY_DIR}/test_data/verify")
+set_tests_properties(n22_ple_store_test PROPERTIES LABELS "hermetic")
+
+add_test(NAME n22_toc_guard_test
+         COMMAND n22_toc_guard_test "${CMAKE_BINARY_DIR}/test_data/verify")
+set_tests_properties(n22_toc_guard_test PROPERTIES LABELS "hermetic")
+
+# --- needs gitignored tokenizer/ (vocab + merges) ---------------------------
+add_test(NAME n22_tok_test
+         COMMAND n22_tok_test "${CMAKE_SOURCE_DIR}/specs/tokenizer_vectors.txt")
+set_tests_properties(n22_tok_test PROPERTIES
+  WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" LABELS "local-data")
+
+# --- needs the 132 MB PLE fixture under test_data/ --------------------------
+set(TM_PLE_LAYER_FIXTURE "${CMAKE_SOURCE_DIR}/test_data/ple/ple_layer_fixture.bin"
+    CACHE FILEPATH "Fixture built by scripts/build_ple_fixture.py")
+if(EXISTS "${TM_PLE_LAYER_FIXTURE}")
+  add_test(NAME n22_ple_layer_test
+           COMMAND n22_ple_layer_test "${TM_PLE_LAYER_FIXTURE}")
+  set_tests_properties(n22_ple_layer_test PROPERTIES LABELS "local-data")
+else()
+  message(STATUS "ctest: n22_ple_layer_test not registered (fixture absent)")
+endif()
+
+# --- needs real checkpoint shards ------------------------------------------
+set(TM_ST_SHARD "" CACHE FILEPATH "safetensors shard for n22_st_test")
+set(TM_ST_TMFX "" CACHE FILEPATH "TMFX oracle fixture for n22_st_test")
+if(EXISTS "${TM_ST_SHARD}" AND EXISTS "${TM_ST_TMFX}")
+  add_test(NAME n22_st_test COMMAND n22_st_test "${TM_ST_SHARD}" "${TM_ST_TMFX}")
+  set_tests_properties(n22_st_test PROPERTIES LABELS "external")
+else()
+  message(STATUS "ctest: n22_st_test not registered (pass -DTM_ST_SHARD / -DTM_ST_TMFX)")
+endif()
+
+# --- needs the GPU (no WARP fallback in dx12_context) -----------------------
+add_test(NAME n22_m4_fixes_test COMMAND n22_m4_fixes_test)
+set_tests_properties(n22_m4_fixes_test PROPERTIES
+  WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" LABELS "gpu")
+
+add_test(NAME n22_rollback_test COMMAND n22_rollback_test)
+set_tests_properties(n22_rollback_test PROPERTIES
+  WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" LABELS "gpu")
