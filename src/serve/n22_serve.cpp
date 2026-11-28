@@ -21,11 +21,14 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #pragma comment(lib, "ws2_32.lib")
@@ -293,136 +296,162 @@ int main(int argc, char** argv) {
          model->Name().c_str(), tok.vocab_size());
   fflush(stdout);
 
+  const std::string model_name = model->Name();
+  std::mutex infer_mtx;
+  std::atomic<bool> infer_busy{false};
+
+  struct BusyGuard {
+    std::atomic<bool>& b;
+    explicit BusyGuard(std::atomic<bool>& x) : b(x) {
+      b.store(true, std::memory_order_relaxed);
+    }
+    ~BusyGuard() { b.store(false, std::memory_order_relaxed); }
+  };
+
   for (;;) {
     SOCKET c = accept(srv, nullptr, nullptr);
     if (c == INVALID_SOCKET) continue;
 
-    std::string req;
-    char buf[8192];
-    int n = 0;
-    size_t header_end = std::string::npos;
-    long content_length = 0;
-    while ((n = recv(c, buf, sizeof buf, 0)) > 0) {
-      req.append(buf, static_cast<size_t>(n));
-      if (header_end == std::string::npos) {
-        header_end = req.find("\r\n\r\n");
-        if (header_end != std::string::npos) {
-          size_t cl = req.find("Content-Length:");
-          if (cl != std::string::npos && cl < header_end) {
-            content_length = std::atol(req.c_str() + cl + 15);
+    std::thread([&, c]() {
+      DWORD rcv_ms = 5000;
+      setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&rcv_ms),
+                 sizeof(rcv_ms));
+
+      std::string req;
+      char buf[8192];
+      int n = 0;
+      size_t header_end = std::string::npos;
+      long content_length = 0;
+      while ((n = recv(c, buf, sizeof buf, 0)) > 0) {
+        req.append(buf, static_cast<size_t>(n));
+        if (header_end == std::string::npos) {
+          header_end = req.find("\r\n\r\n");
+          if (header_end != std::string::npos) {
+            size_t cl = req.find("Content-Length:");
+            if (cl != std::string::npos && cl < header_end) {
+              content_length = std::atol(req.c_str() + cl + 15);
+            }
           }
         }
+        if (header_end != std::string::npos && req.size() >= header_end + 4 + content_length) break;
       }
-      if (header_end != std::string::npos && req.size() >= header_end + 4 + content_length) break;
-    }
-    if (n <= 0) { closesocket(c); continue; }
+      if (n <= 0) { closesocket(c); return; }
 
-    size_t sp1 = req.find(' ');
-    size_t sp2 = req.find(' ', sp1 + 1);
-    std::string method = req.substr(0, sp1);
-    std::string path = req.substr(sp1 + 1, sp2 - sp1 - 1);
-    std::string body = (header_end != std::string::npos) ? req.substr(header_end + 4) : "";
+      size_t sp1 = req.find(' ');
+      size_t sp2 = (sp1 != std::string::npos) ? req.find(' ', sp1 + 1) : std::string::npos;
+      if (sp1 == std::string::npos || sp2 == std::string::npos) {
+        closesocket(c);
+        return;
+      }
+      std::string method = req.substr(0, sp1);
+      std::string path = req.substr(sp1 + 1, sp2 - sp1 - 1);
+      std::string body = (header_end != std::string::npos) ? req.substr(header_end + 4) : "";
 
-    if (method == "GET" && path.rfind("/health", 0) == 0) {
-      SendHeaders(c, "200 OK", "application/json");
-      SendAll(c, "{\"status\":\"ok\",\"model\":\"" + model->Name() + "\",\"engine\":\"taylormade\"}");
-    } else if (method == "GET" && path.rfind("/v1/models", 0) == 0) {
-      SendHeaders(c, "200 OK", "application/json");
-      SendAll(c, "{\"object\":\"list\",\"data\":[{\"id\":\"" + model->Name() +
-                     "\",\"object\":\"model\",\"owned_by\":\"6700XT\"}]}");
-    } else if (method == "POST" && path.rfind("/v1/chat/completions", 0) == 0) {
-      auto msgs = ParseMessages(body);
-      std::string prompt = BuildChatPrompt(msgs);
-      auto ids = tok.Encode(prompt);
+      if (method == "GET" && path.rfind("/health", 0) == 0) {
+        const bool busy = infer_busy.load(std::memory_order_relaxed);
+        SendHeaders(c, "200 OK", "application/json");
+        SendAll(c, std::string("{\"status\":\"ok\",\"busy\":") + (busy ? "true" : "false") +
+                       ",\"model\":\"" + model_name + "\",\"engine\":\"taylormade\"}");
+      } else if (method == "GET" && path.rfind("/v1/models", 0) == 0) {
+        SendHeaders(c, "200 OK", "application/json");
+        SendAll(c, "{\"object\":\"list\",\"data\":[{\"id\":\"" + model_name +
+                       "\",\"object\":\"model\",\"owned_by\":\"6700XT\"}]}");
+      } else if (method == "POST" && path.rfind("/v1/chat/completions", 0) == 0) {
+        std::lock_guard<std::mutex> lk(infer_mtx);
+        BusyGuard guard(infer_busy);
+        auto msgs = ParseMessages(body);
+        std::string prompt = BuildChatPrompt(msgs);
+        auto ids = tok.Encode(prompt);
 
-      bool stream = false;
-      JsonBool(body, "stream", stream);
-      double temp = 0.0, mt = 64.0;
-      JsonNumber(body, "temperature", temp);
-      JsonNumber(body, "max_tokens", mt);
-      int n_gen = std::min(static_cast<int>(mt), max_tokens_cap);
+        bool stream = false;
+        JsonBool(body, "stream", stream);
+        double temp = 0.0, mt = 64.0;
+        JsonNumber(body, "temperature", temp);
+        JsonNumber(body, "max_tokens", mt);
+        int n_gen = std::min(static_cast<int>(mt), max_tokens_cap);
 
-      std::string id = "chatcmpl-6700";
-      int64_t created = static_cast<int64_t>(time(nullptr));
+        std::string id = "chatcmpl-6700";
+        int64_t created = static_cast<int64_t>(time(nullptr));
 
-      if (stream) {
-        SendHeaders(c, "200 OK", "text/event-stream; charset=utf-8");
-        std::vector<uint32_t> gen_ids;
-        std::string decoded_so_far;
-        uint32_t gen = 0;
-        for (; gen < static_cast<uint32_t>(n_gen); ++gen) {
-          auto logits = model->Logits(ids);
-          SamplerConfig cfg;
-          cfg.temperature = static_cast<float>(temp > 0.0 ? temp : 0.0);
-          cfg.seed = 6700;
-          uint32_t t = sampler.Pick(logits, cfg);
-          if (t == model->EosId()) break;
-          ids.push_back(t);
-          gen_ids.push_back(t);
+        if (stream) {
+          SendHeaders(c, "200 OK", "text/event-stream; charset=utf-8");
+          std::vector<uint32_t> gen_ids;
+          std::string decoded_so_far;
+          uint32_t gen = 0;
+          for (; gen < static_cast<uint32_t>(n_gen); ++gen) {
+            auto logits = model->Logits(ids);
+            SamplerConfig cfg;
+            cfg.temperature = static_cast<float>(temp > 0.0 ? temp : 0.0);
+            cfg.seed = 6700;
+            uint32_t t = sampler.Pick(logits, cfg);
+            if (t == model->EosId()) break;
+            ids.push_back(t);
+            gen_ids.push_back(t);
 
-          std::string full = tok.Decode(gen_ids);
-          size_t boundary = Utf8CompleteLength(full);
-          std::string delta;
-          if (boundary > decoded_so_far.size()) {
-            delta = full.substr(decoded_so_far.size(), boundary - decoded_so_far.size());
-            decoded_so_far = full.substr(0, boundary);
-          }
+            std::string full = tok.Decode(gen_ids);
+            size_t boundary = Utf8CompleteLength(full);
+            std::string delta;
+            if (boundary > decoded_so_far.size()) {
+              delta = full.substr(decoded_so_far.size(), boundary - decoded_so_far.size());
+              decoded_so_far = full.substr(0, boundary);
+            }
 
-          std::string chunk =
-              "data: {\"id\":\"" + id + "\",\"object\":\"chat.completion.chunk\",\"created\":" +
-              std::to_string(created) + ",\"model\":\"" + model->Name() +
-              "\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"" + JsonEscape(delta) +
-              "\"},\"finish_reason\":null}]}\n\n";
-          SendAll(c, chunk);
-        }
-        {
-          std::string full = tok.Decode(gen_ids);
-          if (full.size() > decoded_so_far.size()) {
-            std::string tail = full.substr(decoded_so_far.size());
             std::string chunk =
                 "data: {\"id\":\"" + id + "\",\"object\":\"chat.completion.chunk\",\"created\":" +
-                std::to_string(created) + ",\"model\":\"" + model->Name() +
-                "\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"" + JsonEscape(tail) +
+                std::to_string(created) + ",\"model\":\"" + model_name +
+                "\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"" + JsonEscape(delta) +
                 "\"},\"finish_reason\":null}]}\n\n";
             SendAll(c, chunk);
-            decoded_so_far = full;
           }
+          {
+            std::string full = tok.Decode(gen_ids);
+            if (full.size() > decoded_so_far.size()) {
+              std::string tail = full.substr(decoded_so_far.size());
+              std::string chunk =
+                  "data: {\"id\":\"" + id + "\",\"object\":\"chat.completion.chunk\",\"created\":" +
+                  std::to_string(created) + ",\"model\":\"" + model_name +
+                  "\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"" + JsonEscape(tail) +
+                  "\"},\"finish_reason\":null}]}\n\n";
+              SendAll(c, chunk);
+              decoded_so_far = full;
+            }
+          }
+          std::string done =
+              "data: {\"id\":\"" + id + "\",\"object\":\"chat.completion.chunk\",\"created\":" +
+              std::to_string(created) + ",\"model\":\"" + model_name +
+              "\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+          SendAll(c, done);
+        } else {
+          std::vector<uint32_t> gen_ids;
+          const size_t prompt_len = ids.size();
+          uint32_t gen = 0;
+          for (; gen < static_cast<uint32_t>(n_gen); ++gen) {
+            auto logits = model->Logits(ids);
+            SamplerConfig cfg;
+            cfg.temperature = static_cast<float>(temp > 0.0 ? temp : 0.0);
+            cfg.seed = 6700;
+            uint32_t t = sampler.Pick(logits, cfg);
+            if (t == model->EosId()) break;
+            ids.push_back(t);
+            gen_ids.push_back(t);
+          }
+          std::string text = tok.Decode(gen_ids);
+          std::string resp =
+              "{\"id\":\"" + id + "\",\"object\":\"chat.completion\",\"created\":" +
+              std::to_string(created) + ",\"model\":\"" + model_name +
+              "\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"" +
+              JsonEscape(text) + "\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":" +
+              std::to_string(prompt_len) + ",\"completion_tokens\":" +
+              std::to_string(gen) + ",\"total_tokens\":" + std::to_string(gen) + "}}";
+          SendHeaders(c, "200 OK", "application/json");
+          SendAll(c, resp);
         }
-        std::string done =
-            "data: {\"id\":\"" + id + "\",\"object\":\"chat.completion.chunk\",\"created\":" +
-            std::to_string(created) + ",\"model\":\"" + model->Name() +
-            "\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
-        SendAll(c, done);
       } else {
-        std::vector<uint32_t> gen_ids;
-        const size_t prompt_len = ids.size();
-        uint32_t gen = 0;
-        for (; gen < static_cast<uint32_t>(n_gen); ++gen) {
-          auto logits = model->Logits(ids);
-          SamplerConfig cfg;
-          cfg.temperature = static_cast<float>(temp > 0.0 ? temp : 0.0);
-          cfg.seed = 6700;
-          uint32_t t = sampler.Pick(logits, cfg);
-          if (t == model->EosId()) break;
-          ids.push_back(t);
-          gen_ids.push_back(t);
-        }
-        std::string text = tok.Decode(gen_ids);
-        std::string resp =
-            "{\"id\":\"" + id + "\",\"object\":\"chat.completion\",\"created\":" +
-            std::to_string(created) + ",\"model\":\"" + model->Name() +
-            "\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"" +
-            JsonEscape(text) + "\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":" +
-            std::to_string(prompt_len) + ",\"completion_tokens\":" +
-            std::to_string(gen) + ",\"total_tokens\":" + std::to_string(gen) + "}}";
-        SendHeaders(c, "200 OK", "application/json");
-        SendAll(c, resp);
+        SendHeaders(c, "404 Not Found", "application/json");
+        SendAll(c, "{\"error\":\"not found\"}");
       }
-    } else {
-      SendHeaders(c, "404 Not Found", "application/json");
-      SendAll(c, "{\"error\":\"not found\"}");
-    }
-    closesocket(c);
+      closesocket(c);
+    }).detach();
   }
 
   closesocket(srv);
