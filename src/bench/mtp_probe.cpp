@@ -52,7 +52,10 @@ int main(int argc, char** argv) {
     ple_path = kPleDefault;
   }
 
-  const std::string prompt = "What is the capital of France? Answer in one short sentence.";
+  std::string prompt = "The capital of France is";
+  if (argc > 5) {
+    prompt = argv[5];
+  }
 
   // Tokenizer (built by scripts/fetch_tokenizer.py + scripts/build_tokenizer_txt.py).
   tmade::Tokenizer tok;
