@@ -232,6 +232,8 @@ int main(int argc, char** argv) {
       gc.max_seq = static_cast<uint32_t>(std::atoi(argv[++i]));
     } else if (std::strcmp(argv[i], "--allow-partial") == 0) {
       gc.require_complete = false;
+    } else if (std::strcmp(argv[i], "--mtp") == 0 || std::strcmp(argv[i], "--speculative") == 0) {
+      gc.enable_mtp = true;
     } else {
       port = std::atoi(argv[i]);
     }
@@ -264,6 +266,9 @@ int main(int argc, char** argv) {
       return 1;
     }
     model = graph_model.get();
+    if (graph_model->HasMtp()) {
+      std::printf("[serve] MTP Draft Head loaded and active (speculative monitoring ready)\n");
+    }
   } else {
     stub_model = std::make_unique<tmade::StubModel>(pattern, tok.vocab_size(), 248044u,
                                                     "taylormade-stub-plumbing");
@@ -299,6 +304,8 @@ int main(int argc, char** argv) {
   const std::string model_name = model->Name();
   std::mutex infer_mtx;
   std::atomic<bool> infer_busy{false};
+  std::atomic<uint64_t> mtp_drafts_total{0};
+  std::atomic<uint64_t> mtp_drafts_accepted{0};
 
   struct BusyGuard {
     std::atomic<bool>& b;
@@ -349,9 +356,21 @@ int main(int argc, char** argv) {
 
       if (method == "GET" && path.rfind("/health", 0) == 0) {
         const bool busy = infer_busy.load(std::memory_order_relaxed);
+        const bool has_mtp = graph_model && graph_model->HasMtp();
         SendHeaders(c, "200 OK", "application/json");
-        SendAll(c, std::string("{\"status\":\"ok\",\"busy\":") + (busy ? "true" : "false") +
-                       ",\"model\":\"" + model_name + "\",\"engine\":\"taylormade\"}");
+        std::string hresp = "{\"status\":\"ok\",\"busy\":" + std::string(busy ? "true" : "false") +
+                            ",\"model\":\"" + model_name + "\",\"engine\":\"taylormade\"" +
+                            ",\"mtp\":" + (has_mtp ? "true" : "false");
+        if (has_mtp) {
+          uint64_t total = mtp_drafts_total.load(std::memory_order_relaxed);
+          uint64_t acc = mtp_drafts_accepted.load(std::memory_order_relaxed);
+          double rate = total > 0 ? (100.0 * acc / total) : 0.0;
+          hresp += ",\"mtp_drafts\":" + std::to_string(total) +
+                   ",\"mtp_accepted\":" + std::to_string(acc) +
+                   ",\"mtp_rate_pct\":" + std::to_string(rate);
+        }
+        hresp += "}";
+        SendAll(c, hresp);
       } else if (method == "GET" && path.rfind("/v1/models", 0) == 0) {
         SendHeaders(c, "200 OK", "application/json");
         SendAll(c, "{\"object\":\"list\",\"data\":[{\"id\":\"" + model_name +
@@ -372,6 +391,8 @@ int main(int argc, char** argv) {
 
         std::string id = "chatcmpl-6700";
         int64_t created = static_cast<int64_t>(time(nullptr));
+        uint32_t req_mtp_drafts = 0;
+        uint32_t req_mtp_accepted = 0;
 
         if (stream) {
           SendHeaders(c, "200 OK", "text/event-stream; charset=utf-8");
@@ -385,6 +406,20 @@ int main(int argc, char** argv) {
             cfg.seed = 6700;
             uint32_t t = sampler.Pick(logits, cfg);
             if (t == model->EosId()) break;
+
+            if (graph_model && graph_model->HasMtp() && !ids.empty()) {
+              uint32_t last_tok = ids.back();
+              uint32_t pos = static_cast<uint32_t>(ids.size()) - 1;
+              const auto& last_h = graph_model->LastHstate();
+              if (!last_h.empty()) {
+                uint32_t draft = graph_model->DraftToken(last_h, last_tok, pos);
+                mtp_drafts_total.fetch_add(1, std::memory_order_relaxed);
+                if (draft == t) {
+                  mtp_drafts_accepted.fetch_add(1, std::memory_order_relaxed);
+                }
+              }
+            }
+
             ids.push_back(t);
             gen_ids.push_back(t);
 
@@ -432,6 +467,22 @@ int main(int argc, char** argv) {
             cfg.seed = 6700;
             uint32_t t = sampler.Pick(logits, cfg);
             if (t == model->EosId()) break;
+
+            if (graph_model && graph_model->HasMtp() && !ids.empty()) {
+              uint32_t last_tok = ids.back();
+              uint32_t pos = static_cast<uint32_t>(ids.size()) - 1;
+              const auto& last_h = graph_model->LastHstate();
+              if (!last_h.empty()) {
+                uint32_t draft = graph_model->DraftToken(last_h, last_tok, pos);
+                ++req_mtp_drafts;
+                mtp_drafts_total.fetch_add(1, std::memory_order_relaxed);
+                if (draft == t) {
+                  ++req_mtp_accepted;
+                  mtp_drafts_accepted.fetch_add(1, std::memory_order_relaxed);
+                }
+              }
+            }
+
             ids.push_back(t);
             gen_ids.push_back(t);
           }
@@ -442,7 +493,14 @@ int main(int argc, char** argv) {
               "\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"" +
               JsonEscape(text) + "\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":" +
               std::to_string(prompt_len) + ",\"completion_tokens\":" +
-              std::to_string(gen) + ",\"total_tokens\":" + std::to_string(gen) + "}}";
+              std::to_string(gen) + ",\"total_tokens\":" + std::to_string(gen);
+          if (req_mtp_drafts > 0) {
+            double r = 100.0 * req_mtp_accepted / req_mtp_drafts;
+            resp += ",\"mtp_drafts\":" + std::to_string(req_mtp_drafts) +
+                    ",\"mtp_accepted\":" + std::to_string(req_mtp_accepted) +
+                    ",\"mtp_accuracy_pct\":" + std::to_string(r);
+          }
+          resp += "}}";
           SendHeaders(c, "200 OK", "application/json");
           SendAll(c, resp);
         }
