@@ -1,0 +1,33 @@
+{
+  "store_dir": "D:\\taylormade_m4\\store_d1",
+  "layers": 48,
+  "quant": "D1 (Q8 dense, Q4 hot <=386, Q3 cold >386, F32 norms)",
+  "seed": 6700,
+  "load_seconds": 16.605,
+  "health": {
+    "status": "ok",
+    "busy": false,
+    "model": "taylormade-qwen38-flash-next",
+    "engine": "taylormade"
+  },
+  "prompt": "What is the capital of France? Answer in one short sentence.",
+  "reply_text": "\nThe user asks for the capital of France and wants a one short sentence answer. This is straightforward: Paris.\n\n\nThe capital of France is",
+  "finish_reason": "stop",
+  "token_chunks": 32,
+  "ttft_ms": 22010.22,
+  "decode_s": 21.719,
+  "decode_tok_s": 1.427,
+  "total_s": 43.73,
+  "memory_after_load": {
+    "working_set_mib": 7308.54,
+    "gpu_dedicated_mib": 5153.65,
+    "private_mib": 7042.98,
+    "gpu_shared_mib": 15.73
+  },
+  "memory_after_gen": {
+    "working_set_mib": 24783.12,
+    "gpu_dedicated_mib": 5195.07,
+    "private_mib": 6867.39,
+    "gpu_shared_mib": 15.73
+  }
+}

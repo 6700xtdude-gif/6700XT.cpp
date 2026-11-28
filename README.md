@@ -12,9 +12,9 @@ No PyTorch. No CUDA. No ROCm runtime required for inference. Just hand-written H
 
 - **Reference Rig:** AMD RX 6700 XT 12 GB (PowerColor Fighter, ReBAR on), Ryzen 5 5600 (6C/12T), 64 GB DDR4-3200, dual PCIe 3.0 x4 NVMe SSDs, Windows 11 Pro.
 - **Target Model:** `Qwen/Qwen3.8-Flash-Next` (`qwen4_exp` 48-layer MoE: 36 GDN linear-attention + 12 QSA sparse-attention layers, 512 routed experts top-10, 4-stream hyper-connections, 102.4 GB PLE n-gram table; 360 GB raw BF16).
-- **Build Stage (M4 in progress):**
+- **Build Stage (M4 — 48-Layer First Light achieved):**
   - M1 hardware probes, M2 shape-agnostic DX12 + AVX2 layer kernels, M3 orchestration + tokenizer (`104/104` oracle vectors exact) + OpenAI SSE server (`n22_serve`), and M4 safetensors-to-`.n22` / `.pler` packers are all built and verified (`seed = 6700`).
-  - Certified 17-layer (`layers 0–16`) `Q4` vs `D1` vs `Q3` shootout is complete; full 48-layer **D1** store (`75% Q4 / 25% Q3` experts + `102.4 GB` PLE row store) is assembling toward 48-layer First Light.
+  - Full 48-layer **D1** store (`69.74 GB` / `64.95 GiB`, `50,222` records, `48/48` complete + `102.4 GB` PLE row store) loaded cleanly in `16.61 s` and generated coherent full-model text (`"Paris"`) on the RX 6700 XT with `5,195 MiB` dedicated VRAM and `15.73 MiB` shared memory.
 
 ---
 
@@ -28,6 +28,7 @@ No PyTorch. No CUDA. No ROCm runtime required for inference. Just hand-written H
 | **M2** | Concurrent DX12 + AVX2 Split-Plane (real Layer 0) | **`10.3 tok/s`** (`11.0 tok/s` fused) — **+31%** over GPU-only ReBAR upload; `0%` DDR4 slowdown under active GPU dispatches |
 | **M3** | 48-layer orchestration & GPU clock-ramp finding | Discovered a **`4.36×` GPU idle-ramp penalty** between split-plane layers; 2-stream interleave recovers **`16.15 tok/s`** aggregate (`2.86×` solo, bit-identical) |
 | **M4** | 17-layer (`0–16`) real-weight shootout (`409` prompt / `64` decode tok, incremental KV/GDN/PLE) | **Q4:** `5.43 ± 0.14 tok/s` (`26.93 GB`) · **D1:** `5.31 ± 0.14 tok/s` (`25.61 GB`, `-2.05%`) · **Q3:** `4.68 ± 0.20 tok/s` (`21.58 GB`, `-13.78%`, failed `2×` L3_QSA error guardrail) |
+| **M4 (48L)** | **48-layer First Light** (`store_d1`, `69.74 GB`, `max_seq=512`, `max_tokens=32`, `temp=0`) | Coherent full-model output (`"Paris"`) · **`1.43 tok/s`** decode · **`22.01 s`** TTFT · **`16.61 s`** load · **`5,195 MiB`** VRAM (`15.7 MiB` shared) · **`24.2 GiB`** host WS |
 
 Full milestone telemetry, adversarial code reviews, and raw JSON artifacts live in [`reports/ENGINEERING_LOG_M1_M4.md`](reports/ENGINEERING_LOG_M1_M4.md), [`reports/`](reports/), and [`specs/TAYLORMADE-QUANT-001/`](specs/TAYLORMADE-QUANT-001/).
 
