@@ -12,9 +12,10 @@ No PyTorch. No CUDA. No ROCm runtime required for inference. Just hand-written H
 
 - **Reference Rig:** AMD RX 6700 XT 12 GB (PowerColor Fighter, ReBAR on), Ryzen 5 5600 (6C/12T), 64 GB DDR4-3200, dual PCIe 3.0 x4 NVMe SSDs, Windows 11 Pro.
 - **Target Model:** `Qwen/Qwen3.8-Flash-Next` (`qwen4_exp` 48-layer MoE: 36 GDN linear-attention + 12 QSA sparse-attention layers, 512 routed experts top-10, 4-stream hyper-connections, 102.4 GB PLE n-gram table; 360 GB raw BF16).
-- **Build Stage (M4 — 48-Layer First Light achieved):**
+- **Build Stage (M5 — residency, speculation, batched prefill):**
   - M1 hardware probes, M2 shape-agnostic DX12 + AVX2 layer kernels, M3 orchestration + tokenizer (`104/104` oracle vectors exact) + OpenAI SSE server (`n22_serve`), and M4 safetensors-to-`.n22` / `.pler` packers are all built and verified (`seed = 6700`).
   - Full 48-layer **D1** store (`69.74 GB` / `64.95 GiB`, `50,222` records, `48/48` complete + `102.4 GB` PLE row store) loaded cleanly in `16.61 s` and generated coherent full-model text (`"Paris"`) on the RX 6700 XT with `5,195 MiB` dedicated VRAM and `15.73 MiB` shared memory.
+  - **M5** adds routing-ranked expert residency (**1.67x** decode at `k=40`, `9,704 MiB`), one-draft speculative decoding behind `--speculate` (**1.20x** at 84.6% acceptance), and batched prefill (**2.03x**, bit-identical). The server now parses real OpenAI chat requests (earlier builds silently dropped PowerShell bodies).
 
 ---
 
@@ -29,6 +30,9 @@ No PyTorch. No CUDA. No ROCm runtime required for inference. Just hand-written H
 | **M3** | 48-layer orchestration & GPU clock-ramp finding | Discovered a **`4.36×` GPU idle-ramp penalty** between split-plane layers; 2-stream interleave recovers **`16.15 tok/s`** aggregate (`2.86×` solo, bit-identical) |
 | **M4** | 17-layer (`0–16`) real-weight shootout (`409` prompt / `64` decode tok, incremental KV/GDN/PLE) | **Q4:** `5.43 ± 0.14 tok/s` (`26.93 GB`) · **D1:** `5.31 ± 0.14 tok/s` (`25.61 GB`, `-2.05%`) · **Q3:** `4.68 ± 0.20 tok/s` (`21.58 GB`, `-13.78%`, failed `2×` L3_QSA error guardrail) |
 | **M4 (48L)** | **48-layer First Light** (`store_d1`, `69.74 GB`, `max_seq=512`, `max_tokens=32`, `temp=0`) | Coherent full-model output (`"Paris"`) · **`1.43 tok/s`** decode · **`22.01 s`** TTFT · **`16.61 s`** load · **`5,195 MiB`** VRAM (`15.7 MiB` shared) · **`24.2 GiB`** host WS |
+| **M5** | Routing-ranked expert residency (`k=40`, 10 held-out session prompts) | **`138.7 ms/token`** vs `231.9` lowest-id-3 (**`1.67x`**) · `9,704 MiB` dedicated · generated ids identical |
+| **M5** | One-draft speculative decode (`--speculate`, `temp=0`) | **`144.6 ms/token`** vs `174.0` plain (**`1.20x`**) · `84.6%` draft acceptance · two-token wavefront `0.70x` the cost of two forwards |
+| **M5** | Batched prefill (`PrefillBatched`, chunk 4) | **`8.56 tok/s`** vs `4.21` (**`2.03x`**) · bit-identical logits and state |
 
 Full milestone telemetry, adversarial code reviews, and raw JSON artifacts live in [`reports/ENGINEERING_LOG_M1_M4.md`](reports/ENGINEERING_LOG_M1_M4.md), [`reports/`](reports/), and [`specs/TAYLORMADE-QUANT-001/`](specs/TAYLORMADE-QUANT-001/).
 
@@ -40,7 +44,10 @@ Full milestone telemetry, adversarial code reviews, and raw JSON artifacts live 
 - **Memory-mapped per-layer `.n22` stores:** Read-only OS file mappings (`src/pack/n22_stream.{h,cpp}`) with FNV-1a verification and `--complete --map` header certification so partial packs cannot masquerade as whole layers.
 - **Row-addressed `.pler` PLE store:** Flattens the 128-shard, 102.4 GB n-gram table into direct 320-byte row gathers (~5 KB/token).
 - **Split-plane execution:** Dense projections, GDN/QSA attention, routers, and hot experts run in DirectX 12 Wave32 compute shaders (`shaders/`); warm/cold routed experts execute concurrently on AVX2 CPU worker threads (`src/core/cpu_avx2_worker.cpp`).
+- **Routing-ranked residency (M5):** per-layer hot sets from `n22_routing_hist` move the most-used experts into VRAM. Residency is the largest measured lever (1.66x decode at `k=40`); the frequency curve is broad, so the win comes from volume, not a small hot set.
+- **Wavefront verify + checkpoint (M5):** `LogitsBurst` runs token k one layer behind token k-1, overlapping the next token's dense pass with the current token's expert batch; per-boundary GDN/PLE snapshots make a rejected draft free to discard. Two tokens cost `0.70x` of two sequential forwards, which is what makes `--speculate` a net win.
 - **Bit-exact incremental server (`n22_serve.exe`):** Serves `/health`, `/v1/models`, and `/v1/chat/completions` (JSON + UTF-8-safe SSE) with incremental KV/GDN/PLE prefix continuation verified bit-identical against fresh full prefills.
+- **Chunked prefill (M5):** prompt tokens are processed four at a time through the same wavefront, `2.03x` faster and bit-identical.
 
 ---
 
@@ -65,12 +72,48 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 ### Serving a Built `.n22` Store
 
 ```powershell
-.\build\n22_serve.exe 8199 --graph `
+.\build\n22_serve.exe 8199 --graph --speculate `
   --store-dir D:\taylormade_m4\store_d1 `
   --spec specs\qwen38_flash_next.model_spec.json `
   --ple D:\taylormade_m4\store\ple.pler `
+  --hot-file specs\hot_calibration\hot_sets_corpus_k48.txt --hot-experts 40 `
   --max-tokens 128 --max-seq 512
 ```
+
+- `--hot-file` + `--hot-experts N` put the N most-used experts per layer in VRAM
+  instead of the lowest-numbered ones. `k=40` costs `9,704 MiB` dedicated and is
+  the tested default on a 12 GB card; use `32` or `24` for more Windows headroom.
+  Build the file with `n22_routing_hist` from your own prompts; the shipped one
+  comes from 48 archived session prompts (`specs/hot_calibration/`).
+- `--speculate` enables one-draft MTP speculation (wavefront verify). It only
+  runs on **greedy** requests (`temperature <= 0`); `/health` reports
+  `speculation`, `spec_reason`, and `last_temperature` so a sampling client cannot
+  silently disable it.
+- Prompt prefill is batched automatically (`PrefillBatched`, chunk 4), ~2x faster
+  than token-by-token and bit-identical.
+- `--mtp` alone keeps the draft head loaded for monitoring without speculation.
+
+### Reproducing the M5 numbers
+
+```powershell
+# 1. hot-set calibration from archived session prompts
+uv run --no-project python scripts\build_hot_prompts.py
+.\build\n22_routing_hist.exe D:\taylormade_m4\store_d1 specs\qwen38_flash_next.model_spec.json `
+  D:\taylormade_m4\store\ple.pler tokenizer 6 reports\routing.json `
+  specs\hot_calibration\prompts_calib.txt 48 48 48
+
+# 2. residency A/B (warm pass 2 is the comparable one)
+.\build\n22_hot_bench.exe D:\taylormade_m4\store_d1 specs\qwen38_flash_next.model_spec.json `
+  D:\taylormade_m4\store\ple.pler tokenizer `
+  reports\routing_hot48.txt 40 16 2 reports\hot_bench.json
+
+# 3. wavefront + batched-prefill parity and cost
+.\build\n22_pair_probe.exe D:\taylormade_m4\store_d1 specs\qwen38_flash_next.model_spec.json `
+  D:\taylormade_m4\store\ple.pler tokenizer specs\hot_calibration\hot_sets_corpus_k48.txt 40 2
+```
+Evidence: `reports/M4_ROUTING_RESIDENCY_2026-11-28.md`,
+`reports/WAVEFRONT_VERIFY_2026-11-28.md`,
+`reports/PREFILL_BATCH_AND_SERVE_FIX_2026-11-28.md`, `reports/GEMM_M4_PROBE_2026-11-28.md`.
 
 ---
 
