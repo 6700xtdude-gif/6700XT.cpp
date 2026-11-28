@@ -3,6 +3,7 @@
 #include "pack/n22_stream.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -14,6 +15,11 @@ namespace tmade {
 namespace {
 
 namespace fs = std::filesystem;
+
+double NowMs() {
+  using clock = std::chrono::steady_clock;
+  return std::chrono::duration<double, std::milli>(clock::now().time_since_epoch()).count();
+}
 
 bool DequantizeN22Record(const N22LoadedFile& f, const std::string& name, std::vector<float>& out,
                          std::string& err) {
@@ -533,8 +539,18 @@ bool GraphModel::InitFromStore(const Config& cfg, std::string& err) {
       }
       std::sort(present_exps.begin(), present_exps.end());
       std::vector<uint32_t> hot_ids;
-      for (uint32_t i = 0; i < present_exps.size() && i < cfg.mtp_hot_experts; ++i) {
-        hot_ids.push_back(present_exps[i]);
+      if (hot_sets.size() > sp_.num_hidden_layers &&
+          !hot_sets[sp_.num_hidden_layers].empty()) {
+        // Ranked MTP hot set: last line of the hot file (layer = num_hidden_layers).
+        for (uint32_t e : hot_sets[sp_.num_hidden_layers]) {
+          if (hot_ids.size() >= cfg.mtp_hot_experts) break;
+          if (std::binary_search(present_exps.begin(), present_exps.end(), e)) hot_ids.push_back(e);
+        }
+      }
+      if (hot_ids.empty()) {
+        for (uint32_t i = 0; i < present_exps.size() && i < cfg.mtp_hot_experts; ++i) {
+          hot_ids.push_back(present_exps[i]);
+        }
       }
 
       pkg_mtp_l0_ = std::make_unique<PackedLayerPackage>();
@@ -833,6 +849,7 @@ bool GraphModel::MtpStep(const std::vector<float>& last_hstate, uint32_t next_to
   }
 
   // ---- Fusion (§A.1.1, §A.2): e' + h'_s per branch, summed -----------------
+  const double fuse0 = NowMs();
   // e = EmbedRow(next_token_id) -> first H floats (token embedding; shared table).
   std::vector<float> e_full = EmbedRow(next_token_id);
   if (e_full.size() < H) return false;
@@ -868,11 +885,16 @@ bool GraphModel::MtpStep(const std::vector<float>& last_hstate, uint32_t next_to
   }
 
   // ---- MTP QSA layer (LayerType::IndexedAttention), own KV cache -----------
+  mtp_profile_.fusion_ms += NowMs() - fuse0;
+  const double layer0 = NowMs();
   mtp_runner_->UploadHyper(R);
   dx_.BeginList();
   mtp_runner_->EmitDenseAndRouter(pos);
   dx_.SubmitAndWait();
   RoutingInfo ri = mtp_runner_->ReadRouting();
+  if (mtp_routing_obs_) {
+    mtp_routing_obs_(sp_.num_hidden_layers, pos, ri.top_idx, ri.top_w);
+  }
   mtp_runner_->BeginExpertPass(ri);
   dx_.BeginList();
   mtp_runner_->EmitExpertPass();
@@ -882,6 +904,8 @@ bool GraphModel::MtpStep(const std::vector<float>& last_hstate, uint32_t next_to
   mtp_runner_->EmitResidualCombine(true);
   dx_.SubmitAndWait();
   if (out_hstate) *out_hstate = mtp_runner_->ReadHyper();
+  mtp_profile_.layer_ms += NowMs() - layer0;
+  ++mtp_profile_.steps;
   return true;
 }
 
@@ -925,13 +949,16 @@ std::vector<float> GraphModel::DraftLogits(const std::vector<float>& last_hstate
   // Prime the draft layer over the prefix so the draft attends to real history
   // (Part A.3). If history is unavailable the draft still runs, but its KV is
   // missing prefix slots and acceptance is not meaningful.
+  const double prime0 = NowMs();
   PrimeMtp(pos);
+  mtp_profile_.prime_ms += NowMs() - prime0;
 
   std::vector<float> mtp_hstate;
   if (!MtpStep(last_hstate, next_token_id, pos, &mtp_hstate)) return {};
   if (pos + 1u > mtp_filled_) mtp_filled_ = pos + 1u;  // slot pos is now written
 
   // ---- MTP final mixer (identical math to Logits, mtp_mixer_*) -------------
+  const double mix0 = NowMs();
   const size_t hcHn = mtp_hstate.size() < hcH ? mtp_hstate.size() : hcH;
   std::vector<float> hn(hcH, 0.0f);
   for (uint32_t base = 0; base + H <= hcHn; base += H) {
@@ -969,6 +996,8 @@ std::vector<float> GraphModel::DraftLogits(const std::vector<float>& last_hstate
   }
 
   // ---- Logits via shared lm_head (GEMV into b_final_ -> b_logits_) ---------
+  mtp_profile_.mixer_ms += NowMs() - mix0;
+  const double logit0 = NowMs();
   dx_.UploadImmediate(b_final_, h.data(), H * 4ull);
   const auto& mv = pkg_globals_.gpu_views.at("lm_head.weight");
   ID3D12PipelineState* pso = (mv.q == QuantType::F32)    ? dx_.pso_gemv_f32.Get()
@@ -987,6 +1016,8 @@ std::vector<float> GraphModel::DraftLogits(const std::vector<float>& last_hstate
   dx_.SubmitAndWait();
   std::vector<float> logits(V, 0.0f);
   dx_.ReadbackImmediate(b_logits_, logits.data(), V * 4ull);
+  mtp_profile_.logits_ms += NowMs() - logit0;
+  ++mtp_profile_.drafts;
   return logits;
 }
 

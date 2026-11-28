@@ -48,6 +48,23 @@ double MsSince(std::chrono::steady_clock::time_point t0) {
       .count();
 }
 
+std::string JsonStr(const std::string& s) {
+  std::string o;
+  o.reserve(s.size() + 8);
+  for (char c : s) {
+    if (c == '\\') {
+      o += "\\\\";
+    } else if (c == '"') {
+      o += "\\\"";
+    } else if (c == '\n' || c == '\r') {
+      o += ' ';
+    } else {
+      o += c;
+    }
+  }
+  return o;
+}
+
 struct RunResult {
   std::vector<uint32_t> gen;
   double decode_ms = 0.0;  // main forwards only
@@ -167,6 +184,8 @@ int main(int argc, char** argv) {
   const std::string hot_file = (argc > 9 && std::string(argv[9]) != "-") ? argv[9] : "";
   const uint32_t hot_n =
       (argc > 10) ? static_cast<uint32_t>(std::max(0, std::atoi(argv[10]))) : 3u;
+  const uint32_t mtp_hot_n =
+      (argc > 11) ? static_cast<uint32_t>(std::max(0, std::atoi(argv[11]))) : 3u;
 
   tmade::Tokenizer tok;
   {
@@ -184,7 +203,7 @@ int main(int argc, char** argv) {
   cfg.max_layers = 48;
   cfg.enable_mtp = true;      // load mtp_globals.n22 + mtp_layer0.n22
   cfg.mtp_store_dir.clear();  // defaults to store_dir
-  cfg.mtp_hot_experts = 3;
+  cfg.mtp_hot_experts = mtp_hot_n;
   cfg.hot_experts_per_layer = hot_n;
   cfg.hot_set_file = hot_file;
 
@@ -198,6 +217,12 @@ int main(int argc, char** argv) {
   const double init_ms = MsSince(t_init0);
   std::printf("[mtp_probe] init_ms=%.3f has_mtp=%d max_layers=48 store=%s\n", init_ms,
               model.HasMtp() ? 1 : 0, store_dir.c_str());
+  {
+    double vram = 0.0, shared = 0.0;
+    model.QueryVram(vram, shared);
+    std::printf("[mtp_probe] vram_mib=%.1f shared_mib=%.1f hot_n=%u mtp_hot_n=%u\n", vram, shared,
+                hot_n, mtp_hot_n);
+  }
   if (!model.HasMtp()) {
     std::fprintf(stderr, "[mtp_probe] MTP draft head not available\n");
     return 1;
@@ -238,12 +263,17 @@ int main(int argc, char** argv) {
                 s1.drafted > 0 ? 100.0 * s1.accepted / s1.drafted : 0.0,
                 identical ? "true" : "false");
     std::printf("[mtp_probe] spec_text=\"%s\"\n", tok.Decode(s1.gen).c_str());
+    const auto& prof = model.mtp_profile();
+    std::printf("[mtp_probe] mtp_profile drafts=%u steps=%u prime_ms=%.1f fusion_ms=%.1f "
+                "layer_ms=%.1f mixer_ms=%.1f logits_ms=%.1f\n",
+                prof.drafts, prof.steps, prof.prime_ms, prof.fusion_ms, prof.layer_ms,
+                prof.mixer_ms, prof.logits_ms);
     if (!out_json.empty()) {
       FILE* f = std::fopen(out_json.c_str(), "wb");
       if (f) {
         std::fprintf(f, "{\n  \"tool\": \"Taylormade n22_mtp_probe\",\n  \"mode\": \"abx\",\n");
         std::fprintf(f, "  \"hot_n\": %u,\n  \"steps\": %d,\n  \"prompt\": \"%s\",\n", hot_n, steps,
-                     prompt.c_str());
+                     JsonStr(prompt).c_str());
         std::fprintf(f,
                      "  \"mean_plain_ms_per_token\": %.3f,\n"
                      "  \"mean_spec_ms_per_token\": %.3f,\n"
@@ -312,7 +342,7 @@ int main(int argc, char** argv) {
     if (f) {
       std::fprintf(f, "{\n  \"tool\": \"Taylormade n22_mtp_probe\",\n");
       std::fprintf(f, "  \"prompt\": \"%s\",\n  \"prompt_len\": %zu,\n  \"steps\": %d,\n",
-                   prompt.c_str(), prompt_ids.size(), steps);
+                   JsonStr(prompt).c_str(), prompt_ids.size(), steps);
       std::fprintf(f, "  \"init_ms\": %.3f,\n  \"mode\": \"%s\",\n", init_ms, mode.c_str());
       std::fprintf(f,
                    "  \"plain\": {\"tokens\": %zu, \"forwards\": %d, \"decode_ms\": %.3f, "

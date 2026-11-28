@@ -31,6 +31,24 @@ uint32_t Argmax(const std::vector<float>& v) {
   return static_cast<uint32_t>(std::max_element(v.begin(), v.end()) - v.begin());
 }
 
+// JSON string escaping for paths and prompt text.
+std::string JsonStr(const std::string& s) {
+  std::string o;
+  o.reserve(s.size() + 8);
+  for (char c : s) {
+    if (c == '\\') {
+      o += "\\\\";
+    } else if (c == '"') {
+      o += "\\\"";
+    } else if (c == '\n' || c == '\r' || c == '\t') {
+      o += ' ';
+    } else {
+      o += c;
+    }
+  }
+  return o;
+}
+
 // Coverage of the k most-selected experts, as a fraction of that layer's picks.
 double RankedCoverage(const std::vector<uint32_t>& counts, uint32_t total, uint32_t k) {
   if (total == 0) return 0.0;
@@ -66,6 +84,7 @@ int main(int argc, char** argv) {
   const uint32_t max_prompts =
       (argc > 9) ? static_cast<uint32_t>(std::max(0, std::atoi(argv[9]))) : 0u;
   const uint32_t top_n = (argc > 10) ? static_cast<uint32_t>(std::max(1, std::atoi(argv[10]))) : 32u;
+  const bool use_mtp = (argc > 11) && std::atoi(argv[11]) != 0;
 
   std::vector<std::string> prompts = {
       "The capital of France is",
@@ -103,8 +122,9 @@ int main(int argc, char** argv) {
   cfg.spec_path = spec_path;
   cfg.ple_path = ple_path;
   cfg.max_layers = 48;
-  cfg.enable_mtp = false;
+  cfg.enable_mtp = use_mtp;
   cfg.hot_experts_per_layer = 3;  // same residency tier as the measured runs
+  cfg.mtp_hot_experts = 3;
 
   tmade::GraphModel model;
   std::string err;
@@ -119,8 +139,9 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "[routing] implausible spec: layers=%u experts=%u\n", n_layers, n_experts);
     return 1;
   }
-  std::vector<std::vector<uint32_t>> counts(n_layers, std::vector<uint32_t>(n_experts, 0));
-  std::vector<uint64_t> layer_total(n_layers, 0);
+  const uint32_t n_rows = n_layers + (use_mtp ? 1u : 0u);
+  std::vector<std::vector<uint32_t>> counts(n_rows, std::vector<uint32_t>(n_experts, 0));
+  std::vector<uint64_t> layer_total(n_rows, 0);
   uint64_t calls = 0;
 
   model.SetRoutingObserver([&](uint32_t layer, uint32_t /*pos*/,
@@ -135,9 +156,23 @@ int main(int argc, char** argv) {
       }
     }
   });
+  if (use_mtp) {
+    model.SetMtpRoutingObserver([&](uint32_t layer, uint32_t /*pos*/,
+                                    const std::vector<uint32_t>& top_idx,
+                                    const std::vector<float>& /*top_w*/) {
+      if (layer != n_layers) return;
+      ++calls;
+      for (uint32_t e : top_idx) {
+        if (e < n_experts) {
+          ++counts[n_layers][e];
+          ++layer_total[n_layers];
+        }
+      }
+    });
+  }
 
-  std::printf("[routing] store=%s layers=%u experts=%u steps=%d prompts=%zu\n", store_dir.c_str(),
-              n_layers, n_experts, steps, prompts.size());
+  std::printf("[routing] store=%s layers=%u experts=%u steps=%d prompts=%zu mtp=%d\n",
+              store_dir.c_str(), n_layers, n_experts, steps, prompts.size(), use_mtp ? 1 : 0);
 
   std::vector<std::vector<uint32_t>> generated;
   for (const auto& prompt : prompts) {
@@ -151,8 +186,15 @@ int main(int argc, char** argv) {
     for (int s = 0; s < steps; ++s) {
       const std::vector<float> logits = model.Logits(ids);
       const uint32_t t = Argmax(logits);
-      ids.push_back(t);
-      gen.push_back(t);
+      if (use_mtp) {
+        const std::vector<float> h = model.LastHstate();
+        ids.push_back(t);
+        gen.push_back(t);
+        model.DraftToken(h, t, static_cast<uint32_t>(ids.size()) - 1);
+      } else {
+        ids.push_back(t);
+        gen.push_back(t);
+      }
     }
     std::printf("[routing] prompt=\"%s\" gen=\"%s\"\n", prompt.c_str(), tok.Decode(gen).c_str());
     generated.push_back(gen);
@@ -174,16 +216,18 @@ int main(int argc, char** argv) {
   FILE* f = out_json.empty() ? nullptr : std::fopen(out_json.c_str(), "wb");
   if (f) {
     std::fprintf(f, "{\n  \"tool\": \"Taylormade n22_routing_hist\",\n");
-    std::fprintf(f, "  \"store\": \"%s\",\n  \"spec\": \"%s\",\n", store_dir.c_str(),
-                 spec_path.c_str());
+    std::fprintf(f, "  \"store\": \"%s\",\n  \"spec\": \"%s\",\n", JsonStr(store_dir).c_str(),
+                 JsonStr(spec_path).c_str());
     std::fprintf(f, "  \"layers\": %u,\n  \"experts_per_layer\": %u,\n  \"steps_per_prompt\": %d,\n",
                  n_layers, n_experts, steps);
     std::fprintf(f, "  \"prompts\": [");
     for (size_t i = 0; i < prompts.size(); ++i)
-      std::fprintf(f, "%s\"%s\"", i ? ", " : "", prompts[i].c_str());
+      std::fprintf(f, "%s\"%s\"", i ? ", " : "", JsonStr(prompts[i]).c_str());
     std::fprintf(f, "],\n  \"observer_calls\": %llu,\n  \"total_picks\": %llu,\n",
                  static_cast<unsigned long long>(calls),
                  static_cast<unsigned long long>(total_picks));
+    std::fprintf(f, "  \"use_mtp\": %s,\n  \"mtp_layer\": %d,\n",
+                 use_mtp ? "true" : "false", use_mtp ? static_cast<int>(n_layers) : -1);
     std::fprintf(f, "  \"per_layer\": [\n");
   }
 
@@ -203,7 +247,7 @@ int main(int argc, char** argv) {
       std::fprintf(hf, "# taylormade hot sets: layer,count,expert ids by descending picks\n");
     }
   }
-  for (uint32_t l = 0; l < n_layers; ++l) {
+  for (uint32_t l = 0; l < n_rows; ++l) {
     std::vector<uint32_t> order(n_experts);
     for (uint32_t e = 0; e < n_experts; ++e) order[e] = e;
     std::sort(order.begin(), order.end(),
@@ -238,25 +282,25 @@ int main(int argc, char** argv) {
       for (uint32_t i = 0; i < top_n && i < n_experts; ++i)
         std::fprintf(f, "%s{\"id\": %u, \"count\": %u}", i ? ", " : "", order[i],
                      counts[l][order[i]]);
-      std::fprintf(f, "]}%s\n", l + 1 == n_layers ? "" : ",");
+      std::fprintf(f, "]}%s\n", l + 1 == n_rows ? "" : ",");
     }
 
-    if (l % 8 == 0 || l + 1 == n_layers) {
-      std::printf("[routing] layer %2u picks=%llu distinct=%u baseline3=%.1f%% "
+    if (l % 8 == 0 || l + 1 == n_rows) {
+      std::printf("[routing] layer %2u%s picks=%llu distinct=%u baseline3=%.1f%% "
                   "freq3=%.1f%% freq10=%.1f%% freq16=%.1f%%\n",
-                  l, static_cast<unsigned long long>(layer_total[l]), distinct, 100.0 * base,
-                  100.0 * cov[2], 100.0 * cov[5], 100.0 * cov[7]);
+                  l, l == n_layers ? " mtp" : "", static_cast<unsigned long long>(layer_total[l]),
+                  distinct, 100.0 * base, 100.0 * cov[2], 100.0 * cov[5], 100.0 * cov[7]);
     }
   }
 
-  std::printf("[routing] aggregate: baseline_first3=%.2f%% ", 100.0 * baseline_sum / n_layers);
+  std::printf("[routing] aggregate: baseline_first3=%.2f%% ", 100.0 * baseline_sum / n_rows);
   for (size_t i = 0; i < ks.size(); ++i)
     std::printf("k%u=%.1f%% ", ks[i], total_picks ? 100.0 * covered[i] / total_picks : 0.0);
   std::printf("\n");
 
   if (f) {
     std::fprintf(f, "  ],\n  \"aggregate\": {\"baseline_first3_pct\": %.2f,\n    \"coverage\": {",
-                 100.0 * baseline_sum / n_layers);
+                 100.0 * baseline_sum / n_rows);
     for (size_t i = 0; i < ks.size(); ++i)
       std::fprintf(f, "%s\"hot%u\": %.2f", i ? ", " : "", ks[i],
                    total_picks ? 100.0 * covered[i] / total_picks : 0.0);

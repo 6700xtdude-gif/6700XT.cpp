@@ -79,6 +79,18 @@ class GraphModel : public IModel {
 
   // --- MTP draft head (Qwen4Exp 1-layer MTP; §A.1-A.3 MTP_ROLLBACK_AND_SEMANTICS) ---
   bool HasMtp() const { return has_mtp_; }
+  // Timing breakdown of draft passes (instrumentation only).
+  struct MtpProfile {
+    double prime_ms = 0.0;   // prefix priming wall time
+    double fusion_ms = 0.0;  // embedding/hidden projections + per-branch sum
+    double layer_ms = 0.0;   // mtp.layers.0 dense/router/experts/combine
+    double mixer_ms = 0.0;   // final mixer
+    double logits_ms = 0.0;  // shared lm_head GEMV + readback
+    uint32_t drafts = 0;
+    uint32_t steps = 0;
+  };
+  const MtpProfile& mtp_profile() const { return mtp_profile_; }
+  void ResetMtpProfile() { mtp_profile_ = MtpProfile{}; }
   // Pre-mixer hyper-connection residual [hc_hidden_size()] from the last Logits call.
   const std::vector<float>& LastHstate() const { return last_hstate_; }
   // MTP draft logits [vocab_size] for `next_token_id` at `pos`, given main-model
@@ -147,6 +159,9 @@ class GraphModel : public IModel {
                                              const std::vector<uint32_t>& top_idx,
                                              const std::vector<float>& top_w)>;
   void SetRoutingObserver(RoutingObserver obs) { routing_obs_ = std::move(obs); }
+  // Same, for the MTP draft layer (one layer). Layer index passed as
+  // spec().num_hidden_layers so it never collides with a main layer.
+  void SetMtpRoutingObserver(RoutingObserver obs) { mtp_routing_obs_ = std::move(obs); }
 
   // cached_ids_ (token ids currently held in KV/GDN/PLE state); len == pos.
   const std::vector<uint32_t>& cached_ids() const { return cached_ids_; }
@@ -202,6 +217,8 @@ class GraphModel : public IModel {
 
   // Optional routing observer (instrumentation only).
   RoutingObserver routing_obs_;
+  RoutingObserver mtp_routing_obs_;
+  MtpProfile mtp_profile_;
 
   // --- MTP draft head (additive; invariant I1 preserved; no hardcoded dims) ---
   bool has_mtp_ = false;
