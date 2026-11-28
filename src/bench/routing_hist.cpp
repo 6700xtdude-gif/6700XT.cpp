@@ -60,12 +60,34 @@ int main(int argc, char** argv) {
   std::string ple_path = (argc > 3) ? argv[3] : "D:\\taylormade_m4\\store\\ple.pler";
   const int steps = (argc > 5) ? std::max(1, std::atoi(argv[5])) : 24;
   const std::string out_json = (argc > 6) ? argv[6] : "reports/m4_routing_hist.json";
+  const std::string prompts_file = (argc > 7) ? argv[7] : "";
+  const uint32_t max_prompt_tokens =
+      (argc > 8) ? static_cast<uint32_t>(std::max(0, std::atoi(argv[8]))) : 0u;
+  const uint32_t max_prompts =
+      (argc > 9) ? static_cast<uint32_t>(std::max(0, std::atoi(argv[9]))) : 0u;
 
-  const std::vector<std::string> prompts = {
+  std::vector<std::string> prompts = {
       "The capital of France is",
       "Write a Python function that reads a JSON file and returns the parsed object.",
       "Explain in plain language why a memory-mapped file is faster than read().",
   };
+  if (!prompts_file.empty()) {
+    prompts.clear();
+    FILE* pf = std::fopen(prompts_file.c_str(), "rb");
+    if (!pf) {
+      std::fprintf(stderr, "[routing] prompts_file not readable: %s\n", prompts_file.c_str());
+      return 1;
+    }
+    char line[8192];
+    while (std::fgets(line, sizeof line, pf)) {
+      std::string s(line);
+      while (!s.empty() && (s.back() == '\n' || s.back() == '\r')) s.pop_back();
+      if (s.empty() || s[0] == '#') continue;
+      prompts.push_back(s);
+    }
+    std::fclose(pf);
+  }
+  if (max_prompts > 0 && prompts.size() > max_prompts) prompts.resize(max_prompts);
 
   tmade::Tokenizer tok;
   {
@@ -123,6 +145,7 @@ int main(int argc, char** argv) {
       std::fprintf(stderr, "[routing] prompt tokenised to nothing: %s\n", prompt.c_str());
       return 1;
     }
+    if (max_prompt_tokens > 0 && ids.size() > max_prompt_tokens) ids.resize(max_prompt_tokens);
     std::vector<uint32_t> gen;
     for (int s = 0; s < steps; ++s) {
       const std::vector<float> logits = model.Logits(ids);

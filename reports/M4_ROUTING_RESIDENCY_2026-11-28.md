@@ -87,9 +87,10 @@ critical path more than its share. The k10→k16 step (25.6%→34.9% coverage,
 3. **Deploy path:** `n22_serve ... --hot-file <file> --hot-experts 32`. The file
    comes from `n22_routing_hist`; the loader fails loudly if the filename is
    unreadable and falls back to lowest ids only when a layer has no ranked list.
-4. **Calibration is still a 3-prompt sample.** Before shipping a default, build the
-   hot file from a wider corpus (20-50 prompts, mixed code/prose) and re-check the
-   holdout ratio. A distribution-fitted hot file will not generalise to everything.
+4. **Calibration is now corpus-based** (section 7): 48 real session prompts, 16
+   held out, 1.60x on unseen prompts vs 1.39x for the 3-prompt set. Rerun
+   `scripts/build_hot_prompts.py` on any user's own traffic before publishing a
+   default.
 
 ## 6. Artifacts
 
@@ -99,4 +100,41 @@ critical path more than its share. The k10→k16 step (25.6%→34.9% coverage,
 - Tools: `n22_routing_hist`, `n22_hot_bench`; loader `Config::hot_set_file`;
   server `--hot-file` / `--hot-experts`.
 
-`~520 words | ~2 min read`
+## 7. Corpus calibration (follow-up)
+
+The 3-prompt hot set was the weakest part of the result. Rebuilt it from a real
+prompt corpus:
+
+- Source: ENDO `CORPUS/NORMALIZED/records.jsonl` session transcripts (OpenCode,
+  Gemini, Claude) plus `~/.pi/agent/sessions`. **547 user turns, 484 unique**
+  after dedupe. `scripts/build_hot_prompts.py` writes 48 calibration prompts and
+  16 held-out prompts with a hash split (`sha256("6700"+prompt)[:4] % 5 == 0`
+  goes to holdout), plus `manifest.json` with every file hash.
+- Split hashes verify (`prompts_calib.txt` `E0313751...159D`).
+
+**Routing breadth is a model property, not a prompt artefact.** Corpus
+calibration curve: k3 11.6%, k10 25.2%, k16 33.0%, k24 40.8%, k32 47.1% — within
+a few points of the 3-prompt curve at every k.
+
+Holdout bench: 10 unseen real prompts, 32-token cap, 12 decode steps, warm pass 2
+(`reports/hot_bench_holdout_2026-11-28.log`):
+
+| config | ms/token | speedup |
+| --- | ---: | ---: |
+| lowest-id 3 | 231.9 | 1.00x |
+| ranked 32, 3-prompt hot set | 167.3 | 1.39x |
+| ranked 32, corpus hot set | **144.8** | **1.60x** |
+
+Generated ids are identical across all three configs on all 10 prompts. The
+corpus hot set is 15% faster than the 3-prompt one on prompts it never saw.
+
+**Ship:** `specs/hot_calibration/hot_sets_corpus_k32.txt` (SHA-256
+`41BDF717...D32D`), used as
+`n22_serve ... --hot-experts 32 --hot-file specs/hot_calibration/hot_sets_corpus_k32.txt`.
+VRAM at k=32 is 8,741 MiB, unchanged from the earlier fit.
+
+Caveat: the holdout prompts come from the same sessions and the same user, so it
+is unseen text, not an unseen distribution. A public-release default should be
+recalibrated on the user's own traffic, and the builder makes that a rerun.
+
+`~700 words | ~3 min read`

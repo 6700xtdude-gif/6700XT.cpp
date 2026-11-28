@@ -1,0 +1,39 @@
+{
+  "kind": "hot_set_calibration_corpus",
+  "seed": 6700,
+  "split_rule": "sha256('6700'+prompt)[:4] % 5 == 0 -> holdout",
+  "sources": {
+    "records": "C:\\Users\\6700XT\\.gemini\\antigravity\\scratch\\endo\\CORPUS\\NORMALIZED\\records.jsonl",
+    "pi": "C:\\Users\\6700XT\\.pi\\agent\\sessions"
+  },
+  "found": {
+    "total_pairs": 547,
+    "unique": 484,
+    "calib_pool": 395,
+    "holdout_pool": 89
+  },
+  "written": {
+    "calib": {
+      "file": "specs\\hot_calibration\\prompts_calib.txt",
+      "count": 48,
+      "sha256": "E03137516E53EAAD7F009A40C11429941F3814E85409D18C1381AE1E9A87159D",
+      "by_source": {
+        "opencode_session": 14,
+        "gemini_session": 32,
+        "pi_session": 2
+      },
+      "chars_median": 132
+    },
+    "holdout": {
+      "file": "specs\\hot_calibration\\prompts_holdout.txt",
+      "count": 16,
+      "sha256": "737D8E6E8C3A967D53787A6F2251DE4E86BA97DB4781810B5010596AD2FEA5E7",
+      "by_source": {
+        "pi_session": 2,
+        "opencode_session": 7,
+        "gemini_session": 7
+      },
+      "chars_median": 191
+    }
+  }
+}

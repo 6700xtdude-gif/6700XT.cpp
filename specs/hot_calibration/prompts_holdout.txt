@@ -1,0 +1,16 @@
+What is teh name of th e computer?
+ok so do we have git to update? ere we biuld some exe withGO or something?
+can you do teh saem for th opencode shortcut also, when you get a chane, no rush
+get teh github repo for any actions i need to take, i approve any pushes to the public repo, Teh 570 is on hold until futuer notice, keepteh connections and shares (that is very helpful when transfering fiels and double downlaods, even if we never the the 570 useful, i consider teh Pc to PC connectino avictory, and the wirless/router suggeestiont o opensene or pfsense, you mak need to look at lsat night's opencode chat if you ar out of th eloop,
+refresh the secon brian, check to se if there is any movment to our github request adn update teh 6700XT github public if not already upadtes, fell free to look around teh landscape ana find an gemini.md files
+router_creds.txt
+PS C:\Users\WLH> ssh sandbox hostname The authenticity of host '10.10.10.1 (10.10.10.1)' can't be established. ED25519 key fingerprint is SHA256:yQ4Wu5xsKdGvU0N1KiCStb4IzBEt9y42OX7XRRw79e0. This key is not known by any other names. Are you sure you want to continue connecting (yes/no/[fingerprint])? yes Warning: Permanently added '10.10.10.1' (ED25519) to the list of known hosts. SANDBOX PS C:\Users\WLH>
+Resume project Big Brown Bear in C:\Users\6700XT\.gemini\antigravity\scratch\Jury_Nullification. Current State: 1. Director Screening locked: References kept as stylistic allusions; Scene 5 (26s brawl) locked to a 3-cut rapid sequence (Shot 5A: bar toss -> Shot 5B: lady maul -> Shot 5C: cartoon gulp & spinning empty stool). 2. Published white paper and token_wrapper.py to Jury-Nullification main (In memoriam George Carlin). 3. ENDO memory and validator are 17/17 PASS (commit 6ce1cb7). Next Task: Update bigbrownbear_timing_manifest.json and assemble_animatic.py with the -150ms mouth-flap lead fix, implement the Scene 5 3-cut camera split, and test render the updated animatic.
+2 it was number two 2
+What is it's local IP address?
+Hey can you double check that last session with Anitgraviy, looks to me like we got it running, but i want some esle to put some eyes on our project promethevs, i don't think anythign is off, but i just want a audit, and might as well examine bines and flessh just as a check up, nothing wrong that i can sense
+ok i wan tyou to lower teh reasononig effort to 30, cap answers, and dropengine to normal, everthign is closed expt you and pi and windows sytem mnoitr , restartethe server and laucn pi when you are done
+i bunped up to Argon model for heavy thinking, reminde me to cahnge back to neon for execute, Argon, please review this session thus far, if you have questions look araound to get you r bearings, then come back an let' work out theplan
+HOw can we parse the examples ot scanned barcodes, so each section is transfer to the correct filrd on th GTIN number, how to get lot and expr dte? is it possible with differing manufactures?
+why it take so long?
+Thsi was justa test, i am not intereseeted in D&D themed things, i was just showing you off to friend who is in to D&D, plase disreagrad when evaluating my tatste or likes, prepare for reboot

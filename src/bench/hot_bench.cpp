@@ -78,6 +78,11 @@ int main(int argc, char** argv) {
   const int passes = (argc > 8) ? std::max(1, std::atoi(argv[8])) : 2;
   const std::string out_json = (argc > 9) ? argv[9] : "";
   const std::string prompt_set = (argc > 10) ? argv[10] : "calib";
+  const std::string prompts_file = (argc > 11) ? argv[11] : "";
+  const uint32_t max_prompt_tokens =
+      (argc > 12) ? static_cast<uint32_t>(std::max(0, std::atoi(argv[12]))) : 0u;
+  const uint32_t max_prompts =
+      (argc > 13) ? static_cast<uint32_t>(std::max(0, std::atoi(argv[13]))) : 0u;
 
   const std::vector<std::string> calib_prompts = {
       "The capital of France is",
@@ -91,8 +96,26 @@ int main(int argc, char** argv) {
       "Write a SQL query that returns the top five customers by revenue.",
       "Why does my GPU driver crash when I overclock the memory?",
   };
+  std::vector<std::string> file_prompts;
+  if (!prompts_file.empty()) {
+    FILE* pf = std::fopen(prompts_file.c_str(), "rb");
+    if (!pf) {
+      std::fprintf(stderr, "[hot_bench] prompts_file not readable: %s\n", prompts_file.c_str());
+      return 1;
+    }
+    char line[8192];
+    while (std::fgets(line, sizeof line, pf)) {
+      std::string s(line);
+      while (!s.empty() && (s.back() == '\n' || s.back() == '\r')) s.pop_back();
+      if (s.empty() || s[0] == '#') continue;
+      file_prompts.push_back(s);
+    }
+    std::fclose(pf);
+    if (max_prompts > 0 && file_prompts.size() > max_prompts) file_prompts.resize(max_prompts);
+  }
   const std::vector<std::string>& prompts =
-      (prompt_set == "holdout") ? holdout_prompts : calib_prompts;
+      !file_prompts.empty() ? file_prompts
+                            : ((prompt_set == "holdout") ? holdout_prompts : calib_prompts);
 
   tmade::Tokenizer tok;
   {
@@ -123,9 +146,10 @@ int main(int argc, char** argv) {
   model.QueryVram(vram_mib, vram_shared_mib);
 
   std::printf("[hot_bench] init_ms=%.0f hot_n=%u hot_file=\"%s\" steps=%d passes=%d "
-              "vram_mib=%.1f shared_mib=%.1f prompts=%s\n",
+              "vram_mib=%.1f shared_mib=%.1f prompts=%s(%zu)\n",
               init_ms, hot_n, hot_file.empty() ? "(lowest ids)" : hot_file.c_str(), steps, passes,
-              vram_mib, vram_shared_mib, prompt_set.c_str());
+              vram_mib, vram_shared_mib, prompts_file.empty() ? prompt_set.c_str() : "file",
+              prompts.size());
 
   std::vector<PassResult> results;
   for (int pass = 0; pass < passes; ++pass) {
@@ -137,6 +161,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "[hot_bench] prompt tokenised to nothing\n");
         return 1;
       }
+      if (max_prompt_tokens > 0 && ids.size() > max_prompt_tokens) ids.resize(max_prompt_tokens);
       std::vector<uint32_t> gen;
       std::vector<float> logits = model.Logits(ids);  // prefill, untimed
       for (int s = 0; s < steps; ++s) {
