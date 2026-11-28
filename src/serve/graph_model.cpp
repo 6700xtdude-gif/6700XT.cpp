@@ -889,7 +889,7 @@ bool GraphModel::LogitsBurst(const std::vector<uint32_t>& ids,
                              const std::vector<uint32_t>& toks,
                              std::vector<std::vector<float>>& logits, bool checkpoint) {
   const uint32_t T = static_cast<uint32_t>(toks.size());
-  if (!ready_ || T < 1 || T > 3) return false;
+  if (!ready_ || T < 1 || T > 32) return false;
   const uint32_t hcH = sp_.hc_hidden_size();
   const uint32_t n = static_cast<uint32_t>(runners_.size());
   if (n == 0) return false;
@@ -1089,6 +1089,29 @@ bool GraphModel::LogitsPair(const std::vector<uint32_t>& ids, uint32_t t1, uint3
   logits1 = std::move(lg[0]);
   logits2 = std::move(lg[1]);
   return true;
+}
+
+std::vector<float> GraphModel::PrefillBatched(const std::vector<uint32_t>& ids, uint32_t chunk) {
+  std::vector<float> out;
+  if (!ready_ || ids.empty()) return out;
+
+  // Continue if `ids` extends the cache, otherwise re-prefill from scratch.
+  if (cached_ids_.size() > ids.size() ||
+      !std::equal(cached_ids_.begin(), cached_ids_.end(), ids.begin())) {
+    ResetState();
+  }
+  if (cached_ids_ == ids) return out;  // nothing new to process
+
+  size_t pos = cached_ids_.size();
+  while (pos < ids.size()) {
+    const size_t n = std::min<size_t>(chunk ? chunk : kPrefillChunk, ids.size() - pos);
+    std::vector<uint32_t> chunk_ids(ids.begin() + pos, ids.begin() + pos + n);
+    std::vector<std::vector<float>> lg;
+    if (!LogitsBurst(cached_ids_, chunk_ids, lg, false)) return {};
+    out = std::move(lg.back());
+    pos += n;
+  }
+  return out;
 }
 
 void GraphModel::EnsureBurstSlots(size_t boundaries) {

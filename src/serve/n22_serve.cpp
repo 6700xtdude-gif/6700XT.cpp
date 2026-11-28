@@ -148,15 +148,50 @@ struct ChatMsg {
   std::string content;
 };
 
+// Returns the index just past the object that starts at `start` ('{'), respecting
+// strings/escapes so braces inside content do not terminate early.
+size_t JsonObjectEnd(const std::string& s, size_t start) {
+  bool in_str = false;
+  for (size_t i = start; i < s.size(); ++i) {
+    const char c = s[i];
+    if (in_str) {
+      if (c == '\\' && i + 1 < s.size()) {
+        ++i;
+      } else if (c == '"') {
+        in_str = false;
+      }
+    } else if (c == '"') {
+      in_str = true;
+    } else if (c == '}') {
+      return i + 1;
+    }
+  }
+  return std::string::npos;
+}
+
+// Order-agnostic message parsing: clients reorder keys (PowerShell emits content
+// before role), so scan each object in the "messages" array independently.
 std::vector<ChatMsg> ParseMessages(const std::string& body) {
   std::vector<ChatMsg> msgs;
-  size_t pos = 0;
-  while (true) {
+  size_t key = body.find("\"messages\"");
+  if (key == std::string::npos) return msgs;
+  size_t arr = body.find('[', key);
+  if (arr == std::string::npos) return msgs;
+
+  size_t i = arr + 1;
+  while (i < body.size()) {
+    const size_t obj = body.find('{', i);
+    if (obj == std::string::npos) break;
+    const size_t close_bracket = body.find(']', i);
+    if (close_bracket != std::string::npos && close_bracket < obj) break;
+    const size_t end = JsonObjectEnd(body, obj);
+    if (end == std::string::npos) break;
+    const std::string seg = body.substr(obj, end - obj);
     std::string role, content;
-    size_t after = pos;
-    if (!JsonString(body, "role", pos, role, &after)) break;
-    if (!JsonString(body, "content", after, content, &pos)) break;
-    msgs.push_back({role, content});
+    (void)JsonString(seg, "role", 0, role, nullptr);
+    (void)JsonString(seg, "content", 0, content, nullptr);
+    if (!role.empty() || !content.empty()) msgs.push_back({role, content});
+    i = end;
   }
   return msgs;
 }
@@ -186,8 +221,32 @@ size_t Utf8CompleteLength(const std::string& s) {
   return i;
 }
 
-void SendAll(SOCKET s, const std::string& data) {
-  size_t sent = 0;
+// Decodes an HTTP/1.1 chunked body into `out`. Returns false on malformed input;
+// `complete` is true once the terminating zero chunk is present. PowerShell's
+// Invoke-RestMethod posts chunked, which the Content-Length-only path dropped.
+bool DecodeChunked(const std::string& in, std::string& out, bool& complete) {
+  out.clear();
+  complete = false;
+  size_t i = 0;
+  while (true) {
+    const size_t eol = in.find("\r\n", i);
+    if (eol == std::string::npos) return true;  // need more bytes
+    const unsigned long n = std::strtoul(in.c_str() + i, nullptr, 16);
+    if (n == 0) {
+      complete = in.size() >= eol + 4;  // "0\r\n\r\n"
+      return true;
+    }
+    if (in.size() < eol + 2 + n) return true;  // chunk not fully received
+    out.append(in, eol + 2, n);
+    i = eol + 2 + n + 2;
+    if (i > in.size()) {
+      complete = false;
+      return true;
+    }
+  }
+}
+
+void SendAll(SOCKET s, const std::string& data) {  size_t sent = 0;
   while (sent < data.size()) {
     int n = send(s, data.data() + sent, static_cast<int>(data.size() - sent), 0);
     if (n <= 0) return;
@@ -348,18 +407,31 @@ int main(int argc, char** argv) {
       int n = 0;
       size_t header_end = std::string::npos;
       long content_length = 0;
+      bool chunked = false;
+      bool body_complete = false;
+      std::string chunk_body;
       while ((n = recv(c, buf, sizeof buf, 0)) > 0) {
         req.append(buf, static_cast<size_t>(n));
         if (header_end == std::string::npos) {
           header_end = req.find("\r\n\r\n");
           if (header_end != std::string::npos) {
-            size_t cl = req.find("Content-Length:");
-            if (cl != std::string::npos && cl < header_end) {
-              content_length = std::atol(req.c_str() + cl + 15);
-            }
+            std::string hdrs = req.substr(0, header_end);
+            std::transform(hdrs.begin(), hdrs.end(), hdrs.begin(),
+                           [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+            const size_t cl = hdrs.find("content-length:");
+            if (cl != std::string::npos) content_length = std::atol(req.c_str() + cl + 15);
+            chunked = hdrs.find("transfer-encoding:") != std::string::npos &&
+                      hdrs.find("chunked") != std::string::npos;
           }
         }
-        if (header_end != std::string::npos && req.size() >= header_end + 4 + content_length) break;
+        if (header_end != std::string::npos) {
+          if (chunked) {
+            (void)DecodeChunked(req.substr(header_end + 4), chunk_body, body_complete);
+            if (body_complete) break;
+          } else if (req.size() >= header_end + 4 + static_cast<size_t>(content_length)) {
+            break;
+          }
+        }
       }
       if (n <= 0) { closesocket(c); return; }
 
@@ -371,7 +443,15 @@ int main(int argc, char** argv) {
       }
       std::string method = req.substr(0, sp1);
       std::string path = req.substr(sp1 + 1, sp2 - sp1 - 1);
-      std::string body = (header_end != std::string::npos) ? req.substr(header_end + 4) : "";
+      std::string body = chunked
+                             ? chunk_body
+                             : ((header_end != std::string::npos) ? req.substr(header_end + 4) : "");
+      std::printf("[serve] req_bytes=%zu header_end=%zu content_length=%ld chunked=%d body_bytes=%zu\n",
+                  req.size(), header_end, content_length, chunked ? 1 : 0, body.size());
+      if (body.empty() && method == "POST" && header_end != std::string::npos) {
+        std::printf("[serve] empty-body POST headers:\n%.*s\n", static_cast<int>(header_end),
+                    req.c_str());
+      }
 
       if (method == "GET" && path.rfind("/health", 0) == 0) {
         const bool busy = infer_busy.load(std::memory_order_relaxed);
@@ -424,7 +504,8 @@ int main(int argc, char** argv) {
         auto msgs = ParseMessages(body);
         std::string prompt = BuildChatPrompt(msgs);
         auto ids = tok.Encode(prompt);
-
+        std::printf("[serve] msgs=%zu prompt_bytes=%zu prompt_head=%.60s tokens=%zu\n",
+                    msgs.size(), prompt.size(), prompt.c_str(), ids.size());
         bool stream = false;
         JsonBool(body, "stream", stream);
         double temp = 0.0, mt = 64.0;
@@ -481,7 +562,9 @@ int main(int argc, char** argv) {
             // Wavefront speculative decode: t at layer l, draft d at layer l-1 in
             // one overlapped pass; accepted d is emitted, rejected d is dropped via
             // the mid-pair checkpoint (no reprocessing of t).
-            std::vector<float> logits = model->Logits(ids);
+            std::vector<float> logits = graph_model ? graph_model->PrefillBatched(ids)
+                                                    : model->Logits(ids);
+            if (logits.empty()) logits = model->Logits(ids);
             while (gen < static_cast<uint32_t>(n_gen)) {
               uint32_t t = sampler.Pick(logits, cfg);
               if (t == model->EosId()) break;
@@ -539,8 +622,12 @@ int main(int argc, char** argv) {
             uint32_t mtp_pending = 0;
             uint32_t mtp_pending_pos = 0;
             bool mtp_have_pending = false;
+            bool first_tok = true;
             for (; gen < static_cast<uint32_t>(n_gen); ++gen) {
-              auto logits = model->Logits(ids);
+              auto logits = (first_tok && graph_model) ? graph_model->PrefillBatched(ids)
+                                                       : model->Logits(ids);
+              if (logits.empty()) logits = model->Logits(ids);
+              first_tok = false;
               uint32_t t = sampler.Pick(logits, cfg);
               if (t == model->EosId()) break;
 
@@ -595,7 +682,9 @@ int main(int argc, char** argv) {
 
           if (spec_on) {
             // Wavefront speculative decode (same state machine as the stream path).
-            std::vector<float> logits = model->Logits(ids);
+            std::vector<float> logits = graph_model ? graph_model->PrefillBatched(ids)
+                                                    : model->Logits(ids);
+            if (logits.empty()) logits = model->Logits(ids);
             while (gen < static_cast<uint32_t>(n_gen)) {
               uint32_t t = sampler.Pick(logits, cfg);
               if (t == model->EosId()) break;
@@ -649,8 +738,12 @@ int main(int argc, char** argv) {
             uint32_t mtp_pending = 0;
             uint32_t mtp_pending_pos = 0;
             bool mtp_have_pending = false;
+            bool first_tok = true;
             for (; gen < static_cast<uint32_t>(n_gen); ++gen) {
-              auto logits = model->Logits(ids);
+              auto logits = (first_tok && graph_model) ? graph_model->PrefillBatched(ids)
+                                                       : model->Logits(ids);
+              if (logits.empty()) logits = model->Logits(ids);
+              first_tok = false;
               uint32_t t = sampler.Pick(logits, cfg);
               if (t == model->EosId()) break;
 

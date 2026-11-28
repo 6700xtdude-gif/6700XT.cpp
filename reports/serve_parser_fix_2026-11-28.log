@@ -1,0 +1,8 @@
+﻿cmd: n22_serve --graph --speculate ... ; IRM long prompt after order-agnostic parser + batched prefill
+long_prompt_tokens: 51 long_content: <think>
+The user has made two statements:
+
+1. "The capital of long_usage: {"prompt_tokens":51,"completion_tokens":16,"total_tokens":16,"mtp_drafts":8,"mtp_accepted":8,"mtp_accuracy_pct":100.000000} long_wall_ms: 13763 short_prompt_tokens: 13 short_content: <think>
+The user is asking a simple
+[serve] msgs=1 prompt_bytes=262 prompt_head=<|im_start|>user
+[serve] msgs=1 prompt_bytes=74 prompt_head=<|im_start|>user

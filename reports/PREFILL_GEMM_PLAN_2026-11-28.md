@@ -72,12 +72,15 @@ chunked prefill scheduler plus batched kernels.
 - No K=2 decode (measured 0.965x, closed).
 - No Infinity Cache work (closed by Afterburner, no AMD pinning API).
 
-## 5. First slice in the next session
+## 5. First slice — done (2026-11-28)
 
-Build the chunked scheduler with the existing kernels and prove, with the pair
-probe's exactness pattern, that a T-token chunk prefill is bit-identical to `T`
-sequential `Logits` calls. Then swap in the dense GEMM and measure the split again.
-The scheduler is the piece everything else hangs on; the shaders come after it is
-proven.
+`PrefillBatched` (chunks via `LogitsBurst`, no checkpoints) is bit-identical to
+sequential prefill and **~2x faster** (4.2 → 8.5 tok/s on a 40-token prompt;
+chunk 4 already saturates). Details in
+`reports/PREFILL_BATCH_AND_SERVE_FIX_2026-11-28.md`. That completes phase 1: the
+scheduler exists and the parity gate is in `n22_pair_probe` (`PREFILL chunk=...`).
+
+Phase 2 starts with the T-wide dense path and the quantized GEMM. The parity gate
+stays the acceptance test for every kernel swap.
 
 `~420 words | ~2 min read`

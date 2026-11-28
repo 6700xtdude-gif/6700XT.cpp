@@ -261,6 +261,44 @@ int main(int argc, char** argv) {
               max_diff(ref_next2, rb2_next));
   if (!rb1_ok || !rb2_ok) return 2;
 
+  // ---- Gate 5: batched prefill (chunk sweep) parity + speed ----
+  const std::string long_prompt =
+      "The capital of France is Paris. Memory-mapped files avoid a copy between the page cache "
+      "and user space, which is why a read-only model store can be mapped once and read on demand "
+      "without doubling resident memory.";
+  std::vector<uint32_t> lp = tok.Encode(long_prompt);
+  if (lp.size() > 40) lp.resize(40);
+  if (lp.size() >= 8) {
+    model.ResetState();
+    const auto sp0 = std::chrono::steady_clock::now();
+    std::vector<float> seq_pref = model.Logits(lp);
+    const double seq_pref_ms = MsSince(sp0);
+    std::vector<uint8_t> seq_pref_state;
+    const bool seq_pref_ok = model.ReadbackAll(seq_pref_state);
+    std::printf("[pair] PREFILL tokens=%zu sequential_ms=%.1f tps=%.2f\n", lp.size(),
+                seq_pref_ms, 1000.0 * lp.size() / seq_pref_ms);
+
+    bool all_ok = true;
+    for (uint32_t chunk : {4u, 8u, 16u, 32u}) {
+      model.ResetState();
+      const auto bp0 = std::chrono::steady_clock::now();
+      std::vector<float> batch_pref = model.PrefillBatched(lp, chunk);
+      const double batch_ms = MsSince(bp0);
+      std::vector<uint8_t> batch_state;
+      const bool batch_ok = model.ReadbackAll(batch_state);
+      const bool logits_ok = same(seq_pref, batch_pref);
+      const bool state_ok = seq_pref_ok && batch_ok && seq_pref_state.size() == batch_state.size() &&
+                            std::memcmp(seq_pref_state.data(), batch_state.data(),
+                                        seq_pref_state.size()) == 0;
+      std::printf("[pair] PREFILL chunk=%u logits=%s state=%s batch_ms=%.1f tps=%.2f "
+                  "speedup=%.3f\n",
+                  chunk, logits_ok ? "true" : "false", state_ok ? "true" : "false", batch_ms,
+                  1000.0 * lp.size() / batch_ms, seq_pref_ms / batch_ms);
+      all_ok = all_ok && logits_ok && state_ok;
+    }
+    if (!all_ok) return 2;
+  }
+
   // ---- Gate 2: cost, alternating order to cancel warm-up bias ----
   double seq_ms = 0.0, pair_ms = 0.0;
   for (int r = 0; r < rounds; ++r) {

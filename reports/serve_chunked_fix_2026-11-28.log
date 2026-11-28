@@ -1,0 +1,15 @@
+﻿cmd: n22_serve --graph --speculate ... ; IRM (chunked) and curl (content-length) with the new parser
+irm_prompt_tokens: 3 irm_content: # Role<|im_end|>
+<|im_start|><|im_start|><|im_end|>
+<|im_start|><|im_start|><|im_end|>
+<|im_start|><|im_end|>
+<|im_start|> irm_usage: {"prompt_tokens":3,"completion_tokens":16,"total_tokens":16,"mtp_drafts":11,"mtp_accepted":4,"mtp_accuracy_pct":36.363636} irm_wall_ms: 4767
+[serve] MTP Draft Head loaded (speculative verify on)
+[serve] http://127.0.0.1:8199  model=taylormade-qwen38-flash-next  vocab=248044  seed=6700
+[serve] req_bytes=175 header_end=171 content_length=0 chunked=0 body_bytes=0
+[serve] req_bytes=178 header_end=174 content_length=0 chunked=0 body_bytes=0
+[serve] req_bytes=175 header_end=171 content_length=0 chunked=0 body_bytes=0
+[serve] req_bytes=178 header_end=174 content_length=0 chunked=0 body_bytes=0
+[serve] req_bytes=761 header_end=251 content_length=506 chunked=0 body_bytes=506
+[serve] req_bytes=175 header_end=171 content_length=0 chunked=0 body_bytes=0
+[serve] req_bytes=178 header_end=174 content_length=0 chunked=0 body_bytes=0

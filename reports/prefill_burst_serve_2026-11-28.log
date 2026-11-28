@@ -1,0 +1,6 @@
+﻿cmd: n22_serve --graph --speculate ... ; POST long 40-token prompt, max_tokens=8; wall time includes prefill
+prompt_tokens: 3 completion: # Role<|im_end|>
+<|im_start|><|im_start|><|im_end|>
+ usage: {"prompt_tokens":3,"completion_tokens":8,"total_tokens":8,"mtp_drafts":6,"mtp_accepted":2,"mtp_accuracy_pct":33.333333} wall_ms: 4454 health_after: {"status":"ok","busy":false,"model":"taylormade-qwen38-flash-next","engine":"taylormade","mtp":true,"mtp_drafts":6,"mtp_accepted":2,"mtp_rate_pct":33.333333,"speculation":"on","spec_reason":"last-request-greedy","last_temperature":0.000000}
+[serve] MTP Draft Head loaded (speculative verify on)
+[serve] http://127.0.0.1:8199  model=taylormade-qwen38-flash-next  vocab=248044  seed=6700

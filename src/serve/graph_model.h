@@ -81,6 +81,13 @@ class GraphModel : public IModel {
                   std::vector<float>& logits1, std::vector<float>& logits2,
                   bool checkpoint = false);
 
+  // Batched prefill: processes any new tokens from `ids` in chunks of up to
+  // kPrefillChunk via LogitsBurst (no checkpoints), and returns the logits for
+  // the next token. Falls back to Logits() for a divergent prefix.
+  std::vector<float> PrefillBatched(const std::vector<uint32_t>& ids,
+                                    uint32_t chunk = kPrefillChunk);
+  static constexpr uint32_t kPrefillChunk = 4;
+
   struct BurstCheckpoint {
     bool valid = false;
     uint32_t n_tokens = 0;                // token count at this boundary

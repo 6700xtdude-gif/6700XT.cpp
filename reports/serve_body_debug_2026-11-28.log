@@ -1,0 +1,12 @@
+﻿cmd: n22_serve --graph --mtp ... ; IRM then curl, with request debug
+irm_usage: {"prompt_tokens":3,"completion_tokens":8,"total_tokens":8,"mtp_drafts":7,"mtp_accepted":3,"mtp_accuracy_pct":42.857143} curl_response: {"id":"chatcmpl-6700","object":"chat.completion","created":1795894632,"model":"taylormade-qwen38-flash-next","choices":[{"index":0,"message":{"role":"assistant","content":"<think>\nThe user is asking a simple"},"finish_reason":"stop"}],"usage":{"prompt_tokens":13,"completion_tokens":8,"total_tokens":8,"mtp_drafts":7,"mtp_accepted":7,"mtp_accuracy_pct":100.000000}}
+[serve] MTP Draft Head loaded (draft monitoring only)
+[serve] http://127.0.0.1:8199  model=taylormade-qwen38-flash-next  vocab=248044  seed=6700
+[serve] req_bytes=175 header_end=171 content_length=0 body_bytes=0
+[serve] req_bytes=178 header_end=174 content_length=0 body_bytes=0
+[serve] req_bytes=175 header_end=171 content_length=0 body_bytes=0
+[serve] req_bytes=178 header_end=174 content_length=0 body_bytes=0
+[serve] req_bytes=572 header_end=251 content_length=317 body_bytes=317
+[serve] req_bytes=175 header_end=171 content_length=0 body_bytes=0
+[serve] req_bytes=178 header_end=174 content_length=0 body_bytes=0
+[serve] req_bytes=303 header_end=147 content_length=152 body_bytes=152
