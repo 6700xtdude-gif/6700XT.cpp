@@ -106,7 +106,7 @@ float DotQ3_G32_Avx2(const uint8_t* w_row, const uint16_t* s_row, const float* x
   const __m256i sh_lo = _mm256_set_epi32(14, 12, 10, 8, 6, 4, 2, 0);
   const __m256i sh_hi = _mm256_set_epi32(7, 6, 5, 4, 3, 2, 1, 0);
   const __m256i mask3 = _mm256_set1_epi32(3);
-  const __m256i mask1 = _mm256_set1_epi32(1);
+  const __m256i mask4 = _mm256_set1_epi32(4);
   const __m256i zp4 = _mm256_set1_epi32(4);
   __m256 total = _mm256_setzero_ps();
 
@@ -119,15 +119,14 @@ float DotQ3_G32_Avx2(const uint8_t* w_row, const uint16_t* s_row, const float* x
 
     auto chunk8 = [&](uint32_t lo_word, uint32_t hi_word) -> __m256 {
       __m256i lo = _mm256_and_si256(_mm256_srlv_epi32(_mm256_set1_epi32(static_cast<int>(lo_word)), sh_lo), mask3);
-      __m256i hi = _mm256_slli_epi32(
-          _mm256_and_si256(_mm256_srlv_epi32(_mm256_set1_epi32(static_cast<int>(hi_word)), sh_hi), mask1), 2);
+      __m256i hi = _mm256_and_si256(_mm256_srlv_epi32(_mm256_set1_epi32(static_cast<int>(hi_word)), sh_hi), mask4);
       return _mm256_cvtepi32_ps(_mm256_sub_epi32(_mm256_or_si256(lo, hi), zp4));
     };
 
-    __m256 blk = _mm256_mul_ps(chunk8(u0, u2), _mm256_loadu_ps(xp + 0));
-    blk = _mm256_fmadd_ps(chunk8(u0 >> 16, u2 >> 8), _mm256_loadu_ps(xp + 8), blk);
-    blk = _mm256_fmadd_ps(chunk8(u1, u2 >> 16), _mm256_loadu_ps(xp + 16), blk);
-    blk = _mm256_fmadd_ps(chunk8(u1 >> 16, u2 >> 24), _mm256_loadu_ps(xp + 24), blk);
+    __m256 blk = _mm256_mul_ps(chunk8(u0, u2 << 2), _mm256_loadu_ps(xp + 0));
+    blk = _mm256_fmadd_ps(chunk8(u0 >> 16, u2 >> 6), _mm256_loadu_ps(xp + 8), blk);
+    blk = _mm256_fmadd_ps(chunk8(u1, u2 >> 14), _mm256_loadu_ps(xp + 16), blk);
+    blk = _mm256_fmadd_ps(chunk8(u1 >> 16, u2 >> 22), _mm256_loadu_ps(xp + 24), blk);
     total = _mm256_fmadd_ps(blk, vsc, total);
   }
   return Hsum256(total);
@@ -138,7 +137,7 @@ void Dot4RowsQ3_G32_Avx2(const uint8_t* w_base, uint32_t row_w_bytes, const uint
   const __m256i sh_lo = _mm256_set_epi32(14, 12, 10, 8, 6, 4, 2, 0);
   const __m256i sh_hi = _mm256_set_epi32(7, 6, 5, 4, 3, 2, 1, 0);
   const __m256i mask3 = _mm256_set1_epi32(3);
-  const __m256i mask1 = _mm256_set1_epi32(1);
+  const __m256i mask4 = _mm256_set1_epi32(4);
   const __m256i zp4 = _mm256_set1_epi32(4);
 
   const uint8_t* wr0 = w_base;
@@ -164,17 +163,16 @@ void Dot4RowsQ3_G32_Avx2(const uint8_t* w_base, uint32_t row_w_bytes, const uint
 
     auto chunk8 = [&](uint32_t lo_word, uint32_t hi_word) -> __m256 {
       __m256i lo = _mm256_and_si256(_mm256_srlv_epi32(_mm256_set1_epi32(static_cast<int>(lo_word)), sh_lo), mask3);
-      __m256i hi = _mm256_slli_epi32(
-          _mm256_and_si256(_mm256_srlv_epi32(_mm256_set1_epi32(static_cast<int>(hi_word)), sh_hi), mask1), 2);
+      __m256i hi = _mm256_and_si256(_mm256_srlv_epi32(_mm256_set1_epi32(static_cast<int>(hi_word)), sh_hi), mask4);
       return _mm256_cvtepi32_ps(_mm256_sub_epi32(_mm256_or_si256(lo, hi), zp4));
     };
 
     auto dot_blk = [&](const uint32_t* q3) -> __m256 {
       uint32_t u0 = q3[0], u1 = q3[1], u2 = q3[2];
-      __m256 blk = _mm256_mul_ps(chunk8(u0, u2), vx0);
-      blk = _mm256_fmadd_ps(chunk8(u0 >> 16, u2 >> 8), vx1, blk);
-      blk = _mm256_fmadd_ps(chunk8(u1, u2 >> 16), vx2, blk);
-      blk = _mm256_fmadd_ps(chunk8(u1 >> 16, u2 >> 24), vx3, blk);
+      __m256 blk = _mm256_mul_ps(chunk8(u0, u2 << 2), vx0);
+      blk = _mm256_fmadd_ps(chunk8(u0 >> 16, u2 >> 6), vx1, blk);
+      blk = _mm256_fmadd_ps(chunk8(u1, u2 >> 14), vx2, blk);
+      blk = _mm256_fmadd_ps(chunk8(u1 >> 16, u2 >> 22), vx3, blk);
       return blk;
     };
 

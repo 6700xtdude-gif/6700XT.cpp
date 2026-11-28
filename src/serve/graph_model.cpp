@@ -239,6 +239,11 @@ bool GraphModel::Init(const Config& cfg, std::string& err) {
                                D3D12_RESOURCE_STATE_COMMON);
   if (!b_final_.res || !b_logits_.res) return false;
 
+  {
+    std::vector<float> hyper_zero(sp_.hc_hidden_size(), 0.0f);
+    for (auto& r : runners_) r->UploadHyper(hyper_zero);
+  }
+
   ready_ = true;
   return true;
 }
@@ -412,6 +417,11 @@ bool GraphModel::InitFromStore(const Config& cfg, std::string& err) {
     return false;
   }
 
+  {
+    std::vector<float> hyper_zero(sp_.hc_hidden_size(), 0.0f);
+    for (auto& r : runners_) r->UploadHyper(hyper_zero);
+  }
+
   ready_ = true;
   return true;
 }
@@ -521,8 +531,17 @@ std::vector<float> GraphModel::ForwardHidden(const std::vector<uint32_t>& ids) {
     const uint32_t tok = ids[i];
     hstate = EmbedRow(tok);
     const uint32_t pos = static_cast<uint32_t>(i);
+    TaylormadeLayerRunner* prev = nullptr;
     for (uint32_t li = 0; li < runners_.size(); ++li) {
+      TaylormadeLayerRunner* r = runners_[li].get();
       if (has_ple_ && li == ple_layer_idx_) {
+        if (prev != nullptr) {
+          dx_.BeginList();
+          prev->EmitResidualCombine(true);
+          dx_.SubmitAndWait();
+          hstate = prev->ReadHyper();
+          prev = nullptr;
+        }
         ple_indexer_.ComputeIndices(&tok, 1, cached_ple_ctx_.data(), ple_indices.data());
         std::string ple_err;
         if (ple_reader_.Gather(ple_indices.data(), ple_indexer_.Config().head_count(),
@@ -535,14 +554,39 @@ std::vector<float> GraphModel::ForwardHidden(const std::vector<uint32_t>& ids) {
         ple_indexer_.AdvanceContext(cached_ple_ctx_, &tok, 1);
       }
 
-      TaylormadeLayerRunner* r = runners_[li].get();
-      r->UploadHyper(hstate);
-      dx_.BeginList(); r->EmitDenseAndRouter(pos); dx_.SubmitAndWait();
+      if (prev == nullptr) {
+        r->UploadHyper(hstate);
+        dx_.BeginList();
+        r->EmitDenseAndRouter(pos);
+        dx_.SubmitAndWait();
+      } else {
+        dx_.BeginList();
+        prev->EmitResidualCombine(false);
+        dx_.Transition(prev->b_hyper, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                       D3D12_RESOURCE_STATE_COPY_SOURCE);
+        dx_.Transition(r->b_hyper, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                       D3D12_RESOURCE_STATE_COPY_DEST);
+        dx_.list->CopyBufferRegion(r->b_hyper.res.Get(), 0, prev->b_hyper.res.Get(), 0,
+                                   sp_.hc_hidden_size() * 4ull);
+        dx_.Transition(prev->b_hyper, D3D12_RESOURCE_STATE_COPY_SOURCE,
+                       D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        dx_.Transition(r->b_hyper, D3D12_RESOURCE_STATE_COPY_DEST,
+                       D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        r->EmitDenseAndRouter(pos);
+        dx_.SubmitAndWait();
+      }
+
       RoutingInfo ri = r->ReadRouting();
       r->BeginExpertPass(ri);
       dx_.BeginList(); r->EmitExpertPass(); dx_.SubmitAndWait(); r->WaitExperts();
-      dx_.BeginList(); r->EmitResidualCombine(true); dx_.SubmitAndWait();
-      hstate = r->ReadHyper();
+      prev = r;
+    }
+    if (prev != nullptr) {
+      const bool is_last = (i + 1 == ids.size());
+      dx_.BeginList();
+      prev->EmitResidualCombine(is_last);
+      dx_.SubmitAndWait();
+      if (is_last) hstate = prev->ReadHyper();
     }
   }
   cached_ids_ = ids;
