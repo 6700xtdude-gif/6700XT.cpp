@@ -1,10 +1,33 @@
+# Local working data
 build/
 packages/
 test_data/
+tokenizer/
+
+# MSVC intermediates
 *.obj
 *.pdb
 *.ilk
-tokenizer/
+*.exp
+*.lib
 
+# Python helpers
 __pycache__/
 *.pyc
+
+# Model weights and tensor stores -- never commit these
+*.n22
+*.pler
+*.gguf
+*.safetensors
+*.safetensors.index.json
+
+# Build artifacts
+/build/
+/bin/
+/.cmake/
+/out/
+CMakeUserPresets.json
+
+# Local report scratch (keep committed reports/ evidence)
+reports/*.tmp
