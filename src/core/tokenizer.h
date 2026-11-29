@@ -29,6 +29,8 @@ class Tokenizer {
   uint32_t merges_size() const { return static_cast<uint32_t>(merges_.size()); }
 
   uint32_t id_for(const std::string& token) const;
+  // Special tokens live in specials.txt, not vocab.txt, so id_for() misses them.
+  uint32_t special_id(const std::string& token) const;
 
  private:
   std::vector<uint32_t> EncodePiece(const std::string& piece) const;

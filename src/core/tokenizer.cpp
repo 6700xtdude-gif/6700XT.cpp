@@ -393,4 +393,9 @@ uint32_t Tokenizer::id_for(const std::string& token) const {
   return it == vocab_.end() ? UINT32_MAX : it->second;
 }
 
+uint32_t Tokenizer::special_id(const std::string& token) const {
+  auto it = specials_.find(token);
+  return it == specials_.end() ? UINT32_MAX : it->second;
+}
+
 }  // namespace tmade

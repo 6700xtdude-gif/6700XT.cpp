@@ -116,6 +116,57 @@ bool JsonString(const std::string& body, const std::string& key, size_t from, st
   return false;
 }
 
+// OpenAI-compatible clients send message content either as a JSON string or as
+// an array of parts. Pi 1.6.0 uses the array form for user turns, for example
+// [{"type":"text","text":"What is the name of this computer?"}]. The plain
+// JsonString() call below picked up "type" instead of the question. Concatenate
+// every "text" part when the value is an array.
+bool JsonContentText(const std::string& body, std::string& out) {
+  const std::string pat = "\"content\"";
+  const size_t k = body.find(pat);
+  if (k == std::string::npos) return false;
+  const size_t colon = body.find(':', k + pat.size());
+  if (colon == std::string::npos) return false;
+  size_t v = colon + 1;
+  while (v < body.size() && (body[v] == ' ' || body[v] == '\t' || body[v] == '\r' || body[v] == '\n'))
+    ++v;
+  if (v >= body.size()) return false;
+
+  if (body[v] == '"') return JsonString(body, "content", 0, out, nullptr);
+  if (body[v] != '[') return false;
+
+  size_t end = v + 1;
+  bool in_str = false;
+  for (; end < body.size(); ++end) {
+    const char c = body[end];
+    if (in_str) {
+      if (c == '\\' && end + 1 < body.size()) {
+        ++end;
+      } else if (c == '"') {
+        in_str = false;
+      }
+    } else if (c == '"') {
+      in_str = true;
+    } else if (c == ']') {
+      break;
+    }
+  }
+  if (end >= body.size()) return false;
+
+  const std::string parts = body.substr(v + 1, end - v - 1);
+  out.clear();
+  size_t pos = 0;
+  while (pos < parts.size()) {
+    std::string text;
+    size_t after = 0;
+    if (!JsonString(parts, "text", pos, text, &after)) break;
+    if (!out.empty()) out += "\n";
+    out += text;
+    pos = after;
+  }
+  return !out.empty();
+}
+
 bool JsonNumber(const std::string& body, const std::string& key, double& out) {
   std::string pat = "\"" + key + "\"";
   size_t k = body.find(pat);
@@ -150,9 +201,11 @@ struct ChatMsg {
 };
 
 // Returns the index just past the object that starts at `start` ('{'), respecting
-// strings/escapes so braces inside content do not terminate early.
+// strings/escapes and nested arrays. Pi serialises user content as an array of
+// objects, so stopping at the first '}' cut the message off before its ']'.
 size_t JsonObjectEnd(const std::string& s, size_t start) {
   bool in_str = false;
+  int depth = 0;
   for (size_t i = start; i < s.size(); ++i) {
     const char c = s[i];
     if (in_str) {
@@ -163,8 +216,10 @@ size_t JsonObjectEnd(const std::string& s, size_t start) {
       }
     } else if (c == '"') {
       in_str = true;
-    } else if (c == '}') {
-      return i + 1;
+    } else if (c == '{' || c == '[') {
+      ++depth;
+    } else if (c == '}' || c == ']') {
+      if (--depth == 0) return i + 1;
     }
   }
   return std::string::npos;
@@ -190,7 +245,7 @@ std::vector<ChatMsg> ParseMessages(const std::string& body) {
     const std::string seg = body.substr(obj, end - obj);
     std::string role, content;
     (void)JsonString(seg, "role", 0, role, nullptr);
-    (void)JsonString(seg, "content", 0, content, nullptr);
+    (void)JsonContentText(seg, content);
     if (!role.empty() || !content.empty()) msgs.push_back({role, content});
     i = end;
   }
@@ -206,7 +261,7 @@ std::string BuildChatPrompt(const std::vector<ChatMsg>& msgs, bool no_think) {
   if (no_think) {
     // Qwen3-style empty reasoning block: the model answers instead of spending
     // the token budget inside <think.
-    p += "<think\n\n</think\n\n";
+    p += "<think>\n\n</think>\n\n";
   }
   return p;
 }
@@ -337,6 +392,9 @@ int main(int argc, char** argv) {
     fprintf(stderr, "tokenizer: %s\n", err.c_str());
     return 1;
   }
+  // Chat turns end with <|im_end|>; <|endoftext|> (spec eos) is the true stop but
+  // the model emits im_end first, so both must terminate the stream.
+  const uint32_t im_end_id = tok.special_id("<|im_end|>");
 
   // Plumbing pattern: a deterministic phrase the stub cycles through.
   const std::string phrase = "Taylormade plumbing OK.";
@@ -650,7 +708,7 @@ int main(int argc, char** argv) {
             if (logits.empty()) logits = model->Logits(ids);
             while (gen < static_cast<uint32_t>(n_gen)) {
               uint32_t t = sampler.Pick(logits, cfg);
-              if (t == model->EosId()) break;
+              if (t == model->EosId() || t == im_end_id) break;
               const uint32_t pos = static_cast<uint32_t>(ids.size());
               uint32_t d = 0;
               bool have_draft = false;
@@ -713,7 +771,7 @@ int main(int argc, char** argv) {
               if (logits.empty()) logits = model->Logits(ids);
               first_tok = false;
               uint32_t t = sampler.Pick(logits, cfg);
-              if (t == model->EosId()) break;
+              if (t == model->EosId() || t == im_end_id) break;
 
               if (graph_model && graph_model->HasMtp() && mtp_have_pending &&
                   ids.size() == mtp_pending_pos) {
@@ -777,7 +835,7 @@ int main(int argc, char** argv) {
             if (logits.empty()) logits = model->Logits(ids);
             while (gen < static_cast<uint32_t>(n_gen)) {
               uint32_t t = sampler.Pick(logits, cfg);
-              if (t == model->EosId()) break;
+              if (t == model->EosId() || t == im_end_id) break;
               const uint32_t pos = static_cast<uint32_t>(ids.size());
               uint32_t d = 0;
               bool have_draft = false;
@@ -834,7 +892,7 @@ int main(int argc, char** argv) {
               if (logits.empty()) logits = model->Logits(ids);
               first_tok = false;
               uint32_t t = sampler.Pick(logits, cfg);
-              if (t == model->EosId()) break;
+              if (t == model->EosId() || t == im_end_id) break;
 
               if (graph_model && graph_model->HasMtp() && mtp_have_pending &&
                   ids.size() == mtp_pending_pos) {
