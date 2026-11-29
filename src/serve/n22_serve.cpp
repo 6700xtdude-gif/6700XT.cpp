@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -225,6 +226,108 @@ size_t JsonObjectEnd(const std::string& s, size_t start) {
   return std::string::npos;
 }
 
+// The model sometimes continues past the answer with literal ChatML markers.
+// Keep the visible assistant text to the answer itself (Test #1 requires a
+// single hostname line). Applied only to tool-enabled turns.
+std::string CleanToolAnswer(std::string s) {
+  const size_t cut = s.find("<|im_end|>");
+  if (cut != std::string::npos) s = s.substr(0, cut);
+  while (!s.empty() && (s.back() == '\n' || s.back() == '\r' || s.back() == ' ')) s.pop_back();
+  return s;
+}
+
+// pi sends an OpenAI "tools" array. The server does not execute tools: pi does.
+// We only need the names so the model can be shown the call syntax. The tool
+// result comes back later as a role=tool message.
+std::vector<std::string> ParseToolNames(const std::string& body) {
+  std::vector<std::string> names;
+  size_t key = body.find("\"tools\"");
+  if (key == std::string::npos) return names;
+  size_t arr = body.find('[', key + 6);
+  if (arr == std::string::npos) return names;
+  size_t i = arr + 1;
+  while (i < body.size()) {
+    const size_t obj = body.find('{', i);
+    if (obj == std::string::npos) break;
+    const size_t close_bracket = body.find(']', i);
+    if (close_bracket != std::string::npos && close_bracket < obj) break;
+    const size_t end = JsonObjectEnd(body, obj);
+    if (end == std::string::npos) break;
+    std::string name;
+    if (JsonString(body.substr(obj, end - obj), "name", 0, name) && !name.empty()) {
+      if (std::find(names.begin(), names.end(), name) == names.end()) names.push_back(name);
+    }
+    i = end;
+  }
+  return names;
+}
+
+struct ToolCall {
+  std::string name;
+  std::string arguments;
+};
+
+std::string TrimWs(const std::string& s) {
+  size_t a = 0, b = s.size();
+  while (a < b && std::isspace(static_cast<unsigned char>(s[a]))) ++a;
+  while (b > a && std::isspace(static_cast<unsigned char>(s[b - 1]))) --b;
+  return s.substr(a, b - a);
+}
+
+// Two Qwen tool formats are in the wild:
+//   <tool_call>{"name":"powershell","arguments":{...}}</tool_call>
+//   <tool_call><function=powershell><parameter=command>hostname</parameter></function></tool_call>
+// Accept both and normalise to the OpenAI tool_calls payload pi expects.
+bool ParseToolCall(const std::string& text, ToolCall& out) {
+  const std::string open = "<tool_call>";
+  const std::string close = "</tool_call>";
+  const size_t a = text.find(open);
+  if (a == std::string::npos) return false;
+  const size_t b = text.find(close, a + open.size());
+  if (b == std::string::npos) return false;
+  const std::string inner = text.substr(a + open.size(), b - a - open.size());
+
+  if (JsonString(inner, "name", 0, out.name) && !out.name.empty()) {
+    out.arguments = "{}";
+    const size_t k = inner.find("\"arguments\"");
+    if (k != std::string::npos) {
+      const size_t brace = inner.find('{', k + 11);
+      if (brace != std::string::npos) {
+        const size_t end = JsonObjectEnd(inner, brace);
+        if (end != std::string::npos) out.arguments = inner.substr(brace, end - brace);
+      }
+    }
+    return true;
+  }
+
+  const std::string fn = "<function=";
+  const size_t f = inner.find(fn);
+  if (f == std::string::npos) return false;
+  const size_t gt = inner.find('>', f + fn.size());
+  if (gt == std::string::npos) return false;
+  out.name = TrimWs(inner.substr(f + fn.size(), gt - f - fn.size()));
+  if (out.name.empty()) return false;
+
+  std::string args = "{";
+  size_t pos = gt + 1;
+  const std::string ptag = "<parameter=";
+  while (true) {
+    const size_t p = inner.find(ptag, pos);
+    if (p == std::string::npos) break;
+    const size_t pgt = inner.find('>', p + ptag.size());
+    if (pgt == std::string::npos) break;
+    const size_t pend = inner.find("</parameter>", pgt + 1);
+    if (pend == std::string::npos) break;
+    const std::string key = TrimWs(inner.substr(p + ptag.size(), pgt - p - ptag.size()));
+    const std::string val = TrimWs(inner.substr(pgt + 1, pend - pgt - 1));
+    if (!key.empty()) args += "\"" + JsonEscape(key) + "\":\"" + JsonEscape(val) + "\",";
+    pos = pend + 12;  // strlen("</parameter>")
+  }
+  if (args.size() > 1) args.pop_back();
+  out.arguments = args + "}";
+  return true;
+}
+
 // Order-agnostic message parsing: clients reorder keys (PowerShell emits content
 // before role), so scan each object in the "messages" array independently.
 std::vector<ChatMsg> ParseMessages(const std::string& body) {
@@ -252,10 +355,41 @@ std::vector<ChatMsg> ParseMessages(const std::string& body) {
   return msgs;
 }
 
-std::string BuildChatPrompt(const std::vector<ChatMsg>& msgs, bool no_think) {
+std::string BuildChatPrompt(const std::vector<ChatMsg>& msgs, bool no_think,
+                            const std::vector<std::string>& tool_names) {
+  std::vector<ChatMsg> prepared = msgs;
+  if (!tool_names.empty()) {
+    std::string instr = "\n\n<tool_calling>\nAvailable tools: ";
+    for (size_t i = 0; i < tool_names.size(); ++i) {
+      if (i) instr += ", ";
+      instr += tool_names[i];
+    }
+    instr += ".\nWhen you need current machine state or file contents, call a tool; never guess.\n"
+             "To call one, reply with ONLY this form (no prose before or after):\n"
+             "<tool_call>\n{\"name\":\"powershell\",\"arguments\":{\"command\":\"hostname\"}}\n</tool_call>\n"
+             "Replace the name and arguments with the tool you need.\n</tool_calling>";
+    bool appended = false;
+    for (auto& m : prepared) {
+      if (m.role == "system") {
+        m.content += instr;
+        appended = true;
+        break;
+      }
+    }
+    if (!appended) prepared.insert(prepared.begin(), {"system", instr.substr(2)});
+  }
+
   std::string p;
-  for (const auto& m : msgs) {
-    p += "<|im_start|>" + m.role + "\n" + m.content + "<|im_end|>\n";
+  for (const auto& m : prepared) {
+    if (m.role == "tool") {
+      const std::string content =
+          m.content.find("<tool_response>") != std::string::npos
+              ? m.content
+              : "<tool_response>\n" + m.content + "\n</tool_response>";
+      p += "<|im_start|>tool\n" + content + "<|im_end|>\n";
+    } else {
+      p += "<|im_start|>" + m.role + "\n" + m.content + "<|im_end|>\n";
+    }
   }
   p += "<|im_start|>assistant\n";
   if (no_think) {
@@ -577,7 +711,17 @@ int main(int argc, char** argv) {
         std::lock_guard<std::mutex> lk(infer_mtx);
         BusyGuard guard(infer_busy);
         auto msgs = ParseMessages(body);
-        std::string prompt = BuildChatPrompt(msgs, no_think);
+        const auto tool_names = ParseToolNames(body);
+        const bool tools_enabled = !tool_names.empty();
+        if (tools_enabled) {
+          std::string names;
+          for (size_t i = 0; i < tool_names.size(); ++i) {
+            if (i) names += ",";
+            names += tool_names[i];
+          }
+          std::printf("[serve] tools=%zu names=%s\n", tool_names.size(), names.c_str());
+        }
+        std::string prompt = BuildChatPrompt(msgs, no_think, tool_names);
         auto ids = tok.Encode(prompt);
         std::printf("[serve] msgs=%zu prompt_bytes=%zu prompt_head=%.60s tokens=%zu\n",
                     msgs.size(), prompt.size(), prompt.c_str(), ids.size());
@@ -681,6 +825,10 @@ int main(int argc, char** argv) {
                                          "\",\"choices\":[{\"index\":0,\"delta\":{\"role\":"
                                          "\"assistant\"},\"finish_reason\":null}]}\n\n");
           auto emit_delta = [&]() {
+            // Tool-enabled turns emit one final delta: either a tool_calls
+            // payload or the answer. Streaming raw <tool_call> markup as
+            // "content" makes pi display it instead of executing the tool.
+            if (tools_enabled) return;
             std::string full = tok.Decode(gen_ids);
             size_t boundary = Utf8CompleteLength(full);
             std::string delta;
@@ -800,8 +948,22 @@ int main(int argc, char** argv) {
               if (client_gone) break;
             }
           }
-          {
+          ToolCall tc;
+          const bool have_tool_call = tools_enabled && ParseToolCall(tok.Decode(gen_ids), tc);
+          if (have_tool_call) {
+            std::printf("[serve] tool_call name=%s args_bytes=%zu gen=%u\n", tc.name.c_str(),
+                        tc.arguments.size(), gen);
+            const std::string tool_delta =
+                "data: {\"id\":\"" + id + "\",\"object\":\"chat.completion.chunk\",\"created\":" +
+                std::to_string(created) + ",\"model\":\"" + model_name +
+                "\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,"
+                "\"id\":\"call_6700_1\",\"type\":\"function\",\"function\":{\"name\":\"" +
+                JsonEscape(tc.name) + "\",\"arguments\":\"" + JsonEscape(tc.arguments) +
+                "\"}}]},\"finish_reason\":null}]}\n\n";
+            if (!client_gone && !SendAll(c, tool_delta)) client_gone = true;
+          } else {
             std::string full = tok.Decode(gen_ids);
+            if (tools_enabled) full = CleanToolAnswer(full);
             if (!client_gone && full.size() > decoded_so_far.size()) {
               std::string tail = full.substr(decoded_so_far.size());
               std::string chunk =
@@ -813,10 +975,12 @@ int main(int argc, char** argv) {
               decoded_so_far = full;
             }
           }
+          const char* finish = have_tool_call ? "tool_calls" : "stop";
           std::string done =
               "data: {\"id\":\"" + id + "\",\"object\":\"chat.completion.chunk\",\"created\":" +
               std::to_string(created) + ",\"model\":\"" + model_name +
-              "\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+              "\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"" + finish +
+              "\"}]}\n\ndata: [DONE]\n\n";
           if (!client_gone) SendAll(c, done);
           const double total_ms = NowMs() - t_req;
           std::printf("[serve] stream_done gen=%u client_gone=%d total_ms=%.0f decode_tok_s=%.2f\n",
@@ -920,13 +1084,31 @@ int main(int argc, char** argv) {
             }
           }
           std::string text = tok.Decode(gen_ids);
+          if (tools_enabled) text = CleanToolAnswer(text);
+          ToolCall tc;
+          const bool have_tool_call = tools_enabled && ParseToolCall(text, tc);
+          if (have_tool_call) {
+            std::printf("[serve] tool_call name=%s args_bytes=%zu gen=%u\n", tc.name.c_str(),
+                        tc.arguments.size(), gen);
+          }
+          std::string message =
+              "{\"role\":\"assistant\",\"content\":\"" +
+              JsonEscape(have_tool_call ? std::string() : text) + "\"";
+          if (have_tool_call) {
+            message += ",\"tool_calls\":[{\"id\":\"call_6700_1\",\"type\":\"function\","
+                       "\"function\":{\"name\":\"" +
+                       JsonEscape(tc.name) + "\",\"arguments\":\"" + JsonEscape(tc.arguments) +
+                       "\"}}]";
+          }
+          message += "}";
+          const char* finish = have_tool_call ? "tool_calls" : "stop";
           std::string resp =
               "{\"id\":\"" + id + "\",\"object\":\"chat.completion\",\"created\":" +
               std::to_string(created) + ",\"model\":\"" + model_name +
-              "\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"" +
-              JsonEscape(text) + "\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":" +
-              std::to_string(prompt_len) + ",\"completion_tokens\":" +
-              std::to_string(gen) + ",\"total_tokens\":" + std::to_string(gen);
+              "\",\"choices\":[{\"index\":0,\"message\":" + message + ",\"finish_reason\":\"" +
+              finish + "\"}],\"usage\":{\"prompt_tokens\":" + std::to_string(prompt_len) +
+              ",\"completion_tokens\":" + std::to_string(gen) + ",\"total_tokens\":" +
+              std::to_string(gen);
           if (req_mtp_drafts > 0) {
             double r = 100.0 * req_mtp_accepted / req_mtp_drafts;
             resp += ",\"mtp_drafts\":" + std::to_string(req_mtp_drafts) +
