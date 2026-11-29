@@ -1,0 +1,40 @@
+name: N22 Unit Tests
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+    branches: [master, main]
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure CMake
+        run: >
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+          -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build test targets
+        run: >
+          cmake --build build --config Release
+          --target n22_ple_index_test n22_ple_store_test n22_toc_guard_test
+          n22_tok_test n22_st_test n22_ple_layer_test
+          n22_m4_fixes_test n22_rollback_test
+
+      - name: List registered tests
+        run: ctest --test-dir build -C Release -N
+
+      # Only the hermetic tests run here: no GPU, no gitignored fixtures.
+      # local-data tests need tokenizer/ or test_data/; gpu tests need a Navi 22
+      # adapter (dx12_context has no WARP fallback).
+      - name: Run hermetic CTest suite
+        run: >
+          ctest --test-dir build -C Release --output-on-failure
+          -LE "local-data|external|gpu" --parallel 2
